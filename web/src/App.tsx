@@ -95,6 +95,7 @@ export default function App() {
   const [cars, setCars] = useState<CarListing[]>([]);
   const [latestRun, setLatestRun] = useState<ScrapeRunInfo | null>(null);
   const [searchSettings, setSearchSettings] = useState<SearchSettings>(DEFAULT_SEARCH_SETTINGS);
+  const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
   const [isDemoMode, setIsDemoMode] = useState<boolean>(!isSupabaseConfigured);
@@ -164,7 +165,9 @@ export default function App() {
 
     try {
       const { data: sessionData } = await supabase.auth.getSession();
-      const userId = sessionData.session?.user?.id || null;
+      const user = sessionData.session?.user || null;
+      const userId = user?.id || null;
+      setAuthUserEmail(user?.email || null);
 
       const [liveProfile, liveCars, runInfo, liveSettings] = await Promise.all([
         userId ? fetchMyProfile(userId) : Promise.resolve(null),
@@ -174,6 +177,11 @@ export default function App() {
       ]);
 
       setProfile(liveProfile);
+      if (userId && !liveProfile) {
+        setErrorMsg(
+          'თქვენ შესული ხართ ანგარიშში, მაგრამ პროფილი ვერ მოიძებნა. გაუშვით saas_upgrade.sql Supabase SQL Editor-ში და განაახლეთ გვერდი.'
+        );
+      }
       setCars(liveCars);
       setLatestRun(runInfo);
       setSearchSettings(liveSettings);
@@ -276,6 +284,7 @@ export default function App() {
   const handleSignOut = async () => {
     await signOutUser();
     setProfile(null);
+    setAuthUserEmail(null);
     showToast('თქვენ გამოხვედით ანგარიშიდან.');
   };
 
@@ -514,11 +523,11 @@ export default function App() {
 
             {/* Auth Button */}
             {!isDemoMode &&
-              (profile ? (
+              (profile || authUserEmail ? (
                 <button
                   type="button"
                   onClick={() => void handleSignOut()}
-                  title={`გასვლა (${profile.email})`}
+                  title={`გასვლა (${profile?.email || authUserEmail})`}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:border-slate-700 hover:text-white"
                 >
                   <LogOut className="h-3.5 w-3.5" />
