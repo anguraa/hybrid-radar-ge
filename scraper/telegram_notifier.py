@@ -117,7 +117,11 @@ class TelegramNotifier:
 
         mileage = int(car.get("mileage_km") or 0)
         engine_l = int(car.get("engine_volume_cc") or 1800) / 1000.0
-        location = html.escape(str(car.get("location") or "საქართველო"))
+        location_name = html.escape(
+            str(car.get("location_name") or car.get("location") or "საქართველო")
+        )
+        in_georgia = car.get("in_georgia", True)
+        loc_icon = "📍" if in_georgia else "🚢"
         vin = car.get("vin")
         vin_line = f"\n🔑 VIN: <code>{html.escape(str(vin))}</code>" if vin else ""
 
@@ -142,7 +146,7 @@ class TelegramNotifier:
             f"{price_line}\n"
             f"{customs_line}\n"
             f"🛣 გარბენი: <b>{mileage:,} კმ</b> | ⚙️ {engine_l:.1f}L {html.escape(str(car.get('fuel_type', 'Hybrid')))}\n"
-            f"📍 {location}{vin_line}\n\n"
+            f"{loc_icon} {location_name}{vin_line}\n\n"
             f"🤖 <i>{summary}</i>"
             f"{pros_block}"
             f"{flags_block}"

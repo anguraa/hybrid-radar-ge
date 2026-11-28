@@ -8,7 +8,7 @@ minimum years, mileage limits, or notification thresholds.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -152,3 +152,85 @@ MAX_PAGES_PER_MAKE: int = int(os.getenv("MAX_PAGES_PER_MAKE", "4"))
 MAX_AI_ANALYSES_PER_RUN: int = int(os.getenv("MAX_AI_ANALYSES_PER_RUN", "18"))
 REQUEST_TIMEOUT_SEC: int = int(os.getenv("REQUEST_TIMEOUT_SEC", "25"))
 DRY_RUN: bool = os.getenv("DRY_RUN", "false").lower() in ("1", "true", "yes")
+
+
+# =============================================================================
+# DYNAMIC SEARCH SETTINGS (synced from Supabase `public.search_settings`)
+# =============================================================================
+
+DEFAULT_TARGET_MODEL_LABELS: list[str] = [
+    "Toyota Camry Hybrid",
+    "Toyota Corolla Hybrid",
+    "Honda Accord Hybrid",
+    "Honda Insight",
+    "Kia Niro Hybrid",
+    "Hyundai Ioniq Hybrid",
+    "Toyota Prius",
+]
+
+
+@dataclass
+class SearchSettings:
+    min_price_usd: int = 0
+    max_price_usd: int = MAX_BUDGET_USD
+    stretch_budget_usd: int = STRETCH_BUDGET_USD
+    min_year: int = 2014
+    max_year: int = 2026
+    max_mileage_km: int = MAX_MILEAGE_KM
+    customs_filter: str = "all"       # 'all' | 'cleared' | 'not_cleared'
+    location_filter: str = "all"      # 'all' | 'georgia' | 'abroad'
+    regions: list[str] = field(default_factory=lambda: ["ყველა"])
+    target_models: list[str] = field(default_factory=lambda: list(DEFAULT_TARGET_MODEL_LABELS))
+    min_ai_score: float = 7.0
+
+    @property
+    def effective_max_budget_usd(self) -> int:
+        return max(self.max_price_usd, self.stretch_budget_usd)
+
+    def is_rule_enabled(self, rule: TargetModelRule) -> bool:
+        """Check whether a TargetModelRule is enabled in dynamic target_models."""
+        if not self.target_models:
+            return True
+        enabled_lower = {m.strip().lower() for m in self.target_models}
+        full_name = f"{rule.make} {rule.model_name}".lower()
+        # Handle 'Toyota Prius' matching 'Toyota Prius / Prius Prime'
+        for label in enabled_lower:
+            if label == full_name or label in full_name or full_name in label:
+                return True
+        return False
+
+    @classmethod
+    def from_db_row(cls, row: dict) -> "SearchSettings":
+        raw_regions = row.get("regions")
+        regions = (
+            [str(r).strip() for r in raw_regions if str(r).strip()]
+            if isinstance(raw_regions, list) and raw_regions
+            else ["ყველა"]
+        )
+        raw_models = row.get("target_models")
+        models = (
+            [str(m).strip() for m in raw_models if str(m).strip()]
+            if isinstance(raw_models, list) and raw_models
+            else list(DEFAULT_TARGET_MODEL_LABELS)
+        )
+        customs = str(row.get("customs_filter") or "all").strip().lower()
+        if customs not in ("all", "cleared", "not_cleared"):
+            customs = "all"
+        loc = str(row.get("location_filter") or "all").strip().lower()
+        if loc not in ("all", "georgia", "abroad"):
+            loc = "all"
+
+        return cls(
+            min_price_usd=max(0, int(row.get("min_price_usd") or 0)),
+            max_price_usd=max(1000, int(row.get("max_price_usd") or MAX_BUDGET_USD)),
+            stretch_budget_usd=max(1000, int(row.get("stretch_budget_usd") or STRETCH_BUDGET_USD)),
+            min_year=max(2000, int(row.get("min_year") or 2014)),
+            max_year=max(2000, int(row.get("max_year") or 2026)),
+            max_mileage_km=max(10000, int(row.get("max_mileage_km") or MAX_MILEAGE_KM)),
+            customs_filter=customs,
+            location_filter=loc,
+            regions=regions,
+            target_models=models,
+            min_ai_score=max(1.0, min(10.0, float(row.get("min_ai_score") or 7.0))),
+        )
+

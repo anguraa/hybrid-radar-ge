@@ -3,6 +3,7 @@ import { CustomsFilter, FilterState, SortOption, ViewTab } from '../types/car';
 
 interface FilterBarProps {
   filters: FilterState;
+  maxPriceCap: number;
   onChange: (next: FilterState) => void;
   availableModels: string[];
   counts: {
@@ -13,7 +14,13 @@ interface FilterBarProps {
   };
 }
 
-export function FilterBar({ filters, onChange, availableModels, counts }: FilterBarProps) {
+export function FilterBar({
+  filters,
+  maxPriceCap,
+  onChange,
+  availableModels,
+  counts,
+}: FilterBarProps) {
   const update = <K extends keyof FilterState>(key: K, value: FilterState[K]) => {
     onChange({ ...filters, [key]: value });
   };
@@ -23,7 +30,7 @@ export function FilterBar({ filters, onChange, availableModels, counts }: Filter
       search: '',
       model: 'ALL',
       customs: 'all',
-      maxLandedPrice: 11500,
+      maxLandedPrice: maxPriceCap,
       minAiScore: 0,
       sortBy: 'ai_score_desc',
       tab: 'all',
@@ -168,10 +175,10 @@ export function FilterBar({ filters, onChange, availableModels, counts }: Filter
             <span className="whitespace-nowrap text-slate-400">მაქს. ფასი:</span>
             <input
               type="range"
-              min={7500}
-              max={11500}
+              min={5000}
+              max={maxPriceCap}
               step={250}
-              value={filters.maxLandedPrice}
+              value={Math.min(filters.maxLandedPrice, maxPriceCap)}
               onChange={(e) => update('maxLandedPrice', Number(e.target.value))}
               className="h-1.5 w-24 cursor-pointer accent-emerald-500"
             />

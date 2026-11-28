@@ -18,6 +18,9 @@ export interface CarListing {
   fuel_type: string;
   transmission: string;
   location: string;
+  location_name: string;
+  in_georgia: boolean;
+  status?: string;
   vin: string | null;
   description: string;
   url: string;
@@ -45,6 +48,63 @@ export interface ScrapeRunInfo {
   price_drops_found: number;
   status: string;
 }
+
+export type SettingsCustomsFilter = 'all' | 'cleared' | 'not_cleared';
+export type SettingsLocationFilter = 'all' | 'georgia' | 'abroad';
+
+export interface SearchSettings {
+  id: number;
+  min_price_usd: number;
+  max_price_usd: number;
+  stretch_budget_usd: number;
+  min_year: number;
+  max_year: number;
+  max_mileage_km: number;
+  customs_filter: SettingsCustomsFilter;
+  location_filter: SettingsLocationFilter;
+  regions: string[];
+  target_models: string[];
+  min_ai_score: number;
+  updated_at?: string;
+}
+
+export const ALL_TARGET_MODELS: string[] = [
+  'Toyota Camry Hybrid',
+  'Toyota Corolla Hybrid',
+  'Honda Accord Hybrid',
+  'Honda Insight',
+  'Kia Niro Hybrid',
+  'Hyundai Ioniq Hybrid',
+  'Toyota Prius',
+];
+
+export const AVAILABLE_REGIONS: string[] = [
+  'ყველა',
+  'თბილისი',
+  'რუსთავი',
+  'ბათუმი',
+  'ქუთაისი',
+  'გორი',
+  'თელავი',
+  'ზუგდიდი',
+  'ფოთი',
+  'სხვა',
+];
+
+export const DEFAULT_SEARCH_SETTINGS: SearchSettings = {
+  id: 1,
+  min_price_usd: 0,
+  max_price_usd: 11000,
+  stretch_budget_usd: 11500,
+  min_year: 2014,
+  max_year: 2026,
+  max_mileage_km: 200000,
+  customs_filter: 'all',
+  location_filter: 'all',
+  regions: ['ყველა'],
+  target_models: [...ALL_TARGET_MODELS],
+  min_ai_score: 7.0,
+};
 
 export type SortOption =
   | 'ai_score_desc'

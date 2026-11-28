@@ -22,6 +22,8 @@ export const MOCK_CARS: CarListing[] = [
     fuel_type: 'Hybrid',
     transmission: 'ვარიატორი (CVT)',
     location: 'რუსთავის ავტობაზრობა',
+    location_name: 'რუსთავის ავტობაზრობა',
+    in_georgia: true,
     vin: 'JTDEAMDE8MJ019482',
     description:
       'იდეალურ მდგომარეობაშია, ჩამოსულია მინიმალური უკანა ბამპერის დაზიანებით, აირბაგები გაუხსნელია. წვავს 4.2 ლიტრს ქალაქში. ბატარეა და ჰიბრიდული სისტემა 100% გამართულია.',
@@ -71,6 +73,8 @@ export const MOCK_CARS: CarListing[] = [
     fuel_type: 'Hybrid',
     transmission: 'ვარიატორი (CVT)',
     location: 'თბილისი',
+    location_name: 'თბილისი',
+    in_georgia: true,
     vin: '4T1BD1FK7HU214905',
     description:
       'განბაჟებულია! ოჯახის მანქანაა, საქართველოშია 1 წელია. ტყავის სალონი, ლუქი, სავარძლების გათბობა, ბრმა ზონების სენსორი. ზეთი და ფილტრები ახალი შეცვლილია.',
@@ -115,7 +119,9 @@ export const MOCK_CARS: CarListing[] = [
     engine_volume_cc: 1500,
     fuel_type: 'Hybrid',
     transmission: 'ავტომატიკა',
-    location: 'ბათუმი',
+    location: 'გზაშია / აშშ',
+    location_name: 'გზაშია / აშშ',
+    in_georgia: false,
     vin: '19XZE4F52LE008311',
     description:
       'ახალი ჩამოსულია აშშ-დან, EX კომპლექტაცია, Apple CarPlay, დისტრონიკი, ზოლის შენარჩუნება. დაუზიანებელი უსაფრთხოების სისტემა, ძალიან ეკონომიური და თანამედროვე სედანი.',
@@ -164,6 +170,8 @@ export const MOCK_CARS: CarListing[] = [
     fuel_type: 'Hybrid',
     transmission: 'ვარიატორი (CVT)',
     location: 'თბილისი',
+    location_name: 'თბილისი',
+    in_georgia: true,
     vin: 'JTDKBRFU9J3064821',
     description:
       'მე-4 თაობის პრიუსი, განბაჟებულია. ტაქსიზე არ უმუშავია, ორიგინალი კატალიზატორი ადგილზეა. სალონი სუფთაა, წვავს 4 ლიტრს.',
@@ -209,6 +217,8 @@ export const MOCK_CARS: CarListing[] = [
     fuel_type: 'Hybrid',
     transmission: 'ავტომატიკა',
     location: 'ქუთაისი',
+    location_name: 'ქუთაისი',
+    in_georgia: true,
     vin: '1HGCR6F70GA009142',
     description:
       '2016 წლის Accord Hybrid, Touring კომპლექტაცია (სრული პაკეტი). ძალიან რბილი და ძლიერი ჰიბრიდია. განბაჟებულია, ტექდათვალიერება გავლილი აქვს.',
@@ -254,6 +264,8 @@ export const MOCK_CARS: CarListing[] = [
     fuel_type: 'Hybrid',
     transmission: 'ავტომატიკა',
     location: 'რუსთავის ავტობაზრობა',
+    location_name: 'რუსთავის ავტობაზრობა',
+    in_georgia: true,
     vin: 'KNDCB3LC4J5182290',
     description:
       'კომპაქტური კროსოვერი ჰიბრიდი, კარგი კლირენსით და პატარა წვით. მარცხენა ფრთა იყო შეცვლილი, დანარჩენი ქარხნულია.',
@@ -302,6 +314,8 @@ export const MOCK_CARS: CarListing[] = [
     fuel_type: 'Hybrid',
     transmission: 'ავტომატიკა',
     location: 'თბილისი',
+    location_name: 'თბილისი',
+    in_georgia: true,
     vin: null,
     description:
       'სასწრაფოდ! იაფად ვყიდი, საჭის აირბაგი იყო გახსნილი და აღდგენილია. ძრავი და კოლოფი მუშაობს, საჭიროებს მცირე ვიზუალურ ხელის შევლებას.',

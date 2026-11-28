@@ -1,10 +1,9 @@
 """
 HybridRadar GE — Main Autonomous Scraper & AI Hunter Pipeline.
 
-Usage:
-    python main.py                  # Full production run
-    python main.py --dry-run        # Scrape & analyze without writing DB or sending Telegram
-    python main.py --self-test      # Run offline verification of config & customs calculator
+Reads dynamic search settings from Supabase (`public.search_settings`, id=1)
+on every run (falling back to config.py defaults), scrapes MyAuto.ge,
+evaluates with Gemini AI, saves to Supabase, and sends Telegram alerts.
 """
 
 from __future__ import annotations
@@ -20,10 +19,10 @@ from config import (
     DRY_RUN,
     MAX_AI_ANALYSES_PER_RUN,
     MAX_BUDGET_USD,
-    MIN_AI_SCORE_TO_NOTIFY,
     MIN_AI_SCORE_TO_SAVE,
     STRETCH_BUDGET_USD,
     STRETCH_MIN_AI_SCORE,
+    SearchSettings,
 )
 from customs_calc import estimate_customs
 from db import SupabaseDB
@@ -38,16 +37,21 @@ logging.basicConfig(
 logger = logging.getLogger("hybridradar.main")
 
 
-def passes_final_budget_rule(total_landed_usd: int, ai_score: float) -> bool:
+def passes_final_budget_rule(
+    total_landed_usd: int,
+    ai_score: float,
+    max_budget_usd: int = MAX_BUDGET_USD,
+    stretch_budget_usd: int = STRETCH_BUDGET_USD,
+) -> bool:
     """
-    Strict Buyer Budget Rule:
-      - <= $11,000: always allowed (subject to min save score)
-      - $11,001 to $11,500: allowed ONLY if ai_score >= 8.5
-      - > $11,500: always rejected
+    Dynamic Buyer Budget Rule:
+      - <= max_budget_usd: always allowed (subject to min save score)
+      - (max_budget_usd, stretch_budget_usd]: allowed ONLY if ai_score >= 8.5
+      - > max(max_budget_usd, stretch_budget_usd): always rejected
     """
-    if total_landed_usd <= MAX_BUDGET_USD:
+    if total_landed_usd <= max_budget_usd:
         return True
-    if total_landed_usd <= STRETCH_BUDGET_USD and ai_score >= STRETCH_MIN_AI_SCORE:
+    if total_landed_usd <= stretch_budget_usd and ai_score >= STRETCH_MIN_AI_SCORE:
         return True
     return False
 
@@ -75,7 +79,10 @@ def build_db_record(
         "engine_volume_cc": car.engine_volume_cc,
         "fuel_type": car.fuel_type,
         "transmission": car.transmission,
-        "location": car.location,
+        "location": car.location_name,
+        "location_name": car.location_name,
+        "in_georgia": car.in_georgia,
+        "status": "active",
         "vin": car.vin,
         "description": car.description,
         "url": car.url,
@@ -93,24 +100,39 @@ def build_db_record(
 
 
 def run_self_test() -> int:
-    """Offline smoke test for customs calculator & budget rules."""
+    """Offline smoke test for customs calculator, SearchSettings & budget rules."""
     logger.info("Running HybridRadar GE offline self-test...")
 
-    # Test 1: 2021 Corolla Hybrid (1800cc, age <= 6 -> 60% hybrid excise discount)
     est_young = estimate_customs(year=2021, engine_volume_cc=1800, is_hybrid=True, current_year=2026)
     assert est_young.hybrid_discount_applied is True
-    assert 300 <= est_young.total_usd <= 1200, f"Unexpected customs: {est_young}"
+    assert 300 <= est_young.total_usd <= 1200
 
-    # Test 2: 2016 Camry Hybrid (2500cc, age 10 -> no hybrid discount)
     est_older = estimate_customs(year=2016, engine_volume_cc=2500, is_hybrid=True, current_year=2026)
     assert est_older.hybrid_discount_applied is False
-    assert 900 <= est_older.total_usd <= 2200, f"Unexpected customs: {est_older}"
+    assert 900 <= est_older.total_usd <= 2200
 
-    # Test 3: Stretch budget rule
     assert passes_final_budget_rule(10_800, 7.2) is True
     assert passes_final_budget_rule(11_400, 8.4) is False
     assert passes_final_budget_rule(11_400, 8.6) is True
     assert passes_final_budget_rule(11_600, 9.8) is False
+
+    # Verify dynamic SearchSettings parsing
+    s = SearchSettings.from_db_row(
+        {
+            "min_price_usd": 5000,
+            "max_price_usd": 12000,
+            "stretch_budget_usd": 12500,
+            "min_year": 2016,
+            "max_year": 2025,
+            "max_mileage_km": 170000,
+            "customs_filter": "cleared",
+            "location_filter": "georgia",
+            "regions": ["თბილისი", "რუსთავი"],
+            "target_models": ["Toyota Camry Hybrid", "Toyota Prius"],
+            "min_ai_score": 7.5,
+        }
+    )
+    assert s.max_price_usd == 12000 and s.customs_filter == "cleared" and s.min_ai_score == 7.5
 
     logger.info(
         "Self-test PASSED! 2021 1.8L Hybrid customs ≈ $%d | 2016 2.5L Hybrid customs ≈ $%d",
@@ -130,13 +152,17 @@ def run_pipeline(dry_run: bool = False) -> int:
     db = SupabaseDB()
     notifier = TelegramNotifier()
 
+    # Load dynamic search settings from Supabase (or defaults)
+    search_settings = db.get_search_settings()
+
     new_saved = 0
+    db_save_failures = 0
     price_drops_found = 0
     alerts_sent = 0
     ai_calls = 0
 
     try:
-        candidates, total_scanned = client.scrape_all_targets()
+        candidates, total_scanned = client.scrape_all_targets(search_settings)
     except Exception as exc:
         logger.exception("Fatal scrape error: %s", exc)
         if not effective_dry_run:
@@ -152,7 +178,6 @@ def run_pipeline(dry_run: bool = False) -> int:
             )
         return 1
 
-    # Prioritize lowest landed price first when capping AI calls per run
     candidates.sort(key=lambda c: c.total_landed_price_usd)
 
     for car in candidates:
@@ -182,13 +207,21 @@ def run_pipeline(dry_run: bool = False) -> int:
                 continue
 
         if ai_calls >= MAX_AI_ANALYSES_PER_RUN:
-            logger.info("Reached MAX_AI_ANALYSES_PER_RUN (%d) — deferring remaining cars to next run.", MAX_AI_ANALYSES_PER_RUN)
+            logger.info(
+                "Reached MAX_AI_ANALYSES_PER_RUN (%d) — deferring remaining cars to next run.",
+                MAX_AI_ANALYSES_PER_RUN,
+            )
             break
 
         ai_calls += 1
         ai_result = analyzer.analyze(car)
 
-        if not passes_final_budget_rule(car.total_landed_price_usd, ai_result.score):
+        if not passes_final_budget_rule(
+            car.total_landed_price_usd,
+            ai_result.score,
+            max_budget_usd=search_settings.max_price_usd,
+            stretch_budget_usd=search_settings.stretch_budget_usd,
+        ):
             logger.info(
                 "Skipped #%d (%s): landed $%d requires score >= %.1f (got %.1f)",
                 car.myauto_id,
@@ -218,9 +251,10 @@ def run_pipeline(dry_run: bool = False) -> int:
 
         if effective_dry_run:
             logger.info(
-                "[DRY RUN] Would save #%d | %s | Landed $%d | Score %.1f (%s)",
+                "[DRY RUN] Would save #%d | %s | %s | Landed $%d | Score %.1f (%s)",
                 car.myauto_id,
                 car.title,
+                car.location_name,
                 car.total_landed_price_usd,
                 ai_result.score,
                 ai_result.verdict,
@@ -232,11 +266,18 @@ def run_pipeline(dry_run: bool = False) -> int:
             saved = db.upsert_car(record)
             if saved:
                 new_saved += 1
+            else:
+                db_save_failures += 1
+                logger.error(
+                    "Database upsert failed for #%d (%s) — check Supabase RLS/keys!",
+                    car.myauto_id,
+                    car.title,
+                )
         else:
             new_saved += 1
 
         should_notify = is_price_drop or (
-            ai_result.score >= MIN_AI_SCORE_TO_NOTIFY
+            ai_result.score >= search_settings.min_ai_score
             and not (existing and existing.get("notified_telegram"))
         )
         if should_notify and notifier.is_configured:
@@ -252,14 +293,20 @@ def run_pipeline(dry_run: bool = False) -> int:
             new_saved=new_saved,
             price_drops_found=price_drops_found,
             alerts_sent=alerts_sent,
-            status="success",
+            status="success" if db_save_failures == 0 else "partial_db_error",
+            error_message=(
+                f"{db_save_failures} cars failed to save to Supabase"
+                if db_save_failures > 0
+                else None
+            ),
         )
 
     logger.info(
-        "Pipeline finished: scanned=%d, candidates=%d, saved=%d, price_drops=%d, telegram_alerts=%d",
+        "Pipeline finished: scanned=%d, candidates=%d, saved=%d, db_failures=%d, price_drops=%d, telegram_alerts=%d",
         total_scanned,
         len(candidates),
         new_saved,
+        db_save_failures,
         price_drops_found,
         alerts_sent,
     )

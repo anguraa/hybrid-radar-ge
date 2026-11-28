@@ -132,8 +132,8 @@ export function CarCard({
           <span className="text-[9px] font-bold opacity-80">AI</span>
         </div>
 
-        {/* Bottom-left customs badge */}
-        <div className="absolute bottom-3 left-3 flex items-center gap-2">
+        {/* Bottom-left customs & location badges */}
+        <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-1.5">
           {car.customs_cleared ? (
             <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-950/80 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 backdrop-blur-md">
               <ShieldCheck className="h-3.5 w-3.5" />
@@ -142,6 +142,16 @@ export function CarCard({
           ) : (
             <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-950/80 px-2 py-0.5 text-[11px] font-semibold text-amber-200 backdrop-blur-md">
               განუბაჟებელი (+~${car.estimated_customs_usd.toLocaleString()})
+            </span>
+          )}
+
+          {car.in_georgia === false ? (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-950/85 px-2 py-0.5 text-[11px] font-semibold text-indigo-200 backdrop-blur-md">
+              🚢 {car.location_name || 'გზაშია'}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-600/50 bg-slate-950/80 px-2 py-0.5 text-[11px] font-semibold text-slate-200 backdrop-blur-md">
+              📍 {car.location_name || car.location || 'თბილისი'}
             </span>
           )}
         </div>
@@ -155,7 +165,7 @@ export function CarCard({
             <h3 className="text-base font-bold leading-snug text-white">{car.title}</h3>
             <div className="mt-1 flex items-center gap-1.5 text-xs text-slate-400">
               <MapPin className="h-3.5 w-3.5 text-slate-500" />
-              <span>{car.location}</span>
+              <span>{car.location_name || car.location || 'თბილისი'}</span>
               <span>•</span>
               <span>{car.transmission}</span>
             </div>

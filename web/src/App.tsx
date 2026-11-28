@@ -7,21 +7,35 @@ import {
   Info,
   AlertCircle,
   X,
+  Settings,
+  CheckCircle2,
+  Database,
+  RotateCcw,
 } from 'lucide-react';
-import { CarListing, FilterState, ScrapeRunInfo } from './types/car';
+import {
+  CarListing,
+  DEFAULT_SEARCH_SETTINGS,
+  FilterState,
+  ScrapeRunInfo,
+  SearchSettings,
+} from './types/car';
 import { MOCK_CARS } from './data/mockCars';
 import {
   fetchCarsFromSupabase,
   fetchLatestScrapeRun,
+  fetchSearchSettings,
   isSupabaseConfigured,
+  saveSearchSettings,
   updateCarFlags,
 } from './lib/supabase';
 import { StatsBento } from './components/StatsBento';
 import { FilterBar } from './components/FilterBar';
 import { CarCard } from './components/CarCard';
 import { CompareModal } from './components/CompareModal';
+import { SearchSettingsModal } from './components/SearchSettingsModal';
 
 const DEMO_STORAGE_KEY = 'hybridradar_demo_flags_v1';
+const DEMO_SETTINGS_KEY = 'hybridradar_demo_settings_v1';
 
 interface StoredFlags {
   favorites: number[];
@@ -54,15 +68,28 @@ function saveDemoFlags(cars: CarListing[]) {
   }
 }
 
+function loadDemoSettings(): SearchSettings {
+  try {
+    const raw = localStorage.getItem(DEMO_SETTINGS_KEY);
+    if (!raw) return DEFAULT_SEARCH_SETTINGS;
+    return { ...DEFAULT_SEARCH_SETTINGS, ...(JSON.parse(raw) as Partial<SearchSettings>) };
+  } catch {
+    return DEFAULT_SEARCH_SETTINGS;
+  }
+}
+
 export default function App() {
   const [cars, setCars] = useState<CarListing[]>([]);
   const [latestRun, setLatestRun] = useState<ScrapeRunInfo | null>(null);
+  const [searchSettings, setSearchSettings] = useState<SearchSettings>(DEFAULT_SEARCH_SETTINGS);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(!isSupabaseConfigured);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const [compareIds, setCompareIds] = useState<number[]>([]);
   const [showCompare, setShowCompare] = useState<boolean>(false);
+  const [showSettings, setShowSettings] = useState<boolean>(false);
 
   const [filters, setFilters] = useState<FilterState>({
     search: '',
@@ -73,6 +100,16 @@ export default function App() {
     sortBy: 'ai_score_desc',
     tab: 'all',
   });
+
+  const maxPriceCap = useMemo(() => {
+    const highestCar = cars.reduce((m, c) => Math.max(m, c.total_landed_price_usd), 0);
+    const settingsCap = Math.max(
+      searchSettings.max_price_usd,
+      searchSettings.stretch_budget_usd
+    );
+    const raw = Math.max(11500, settingsCap, highestCar);
+    return Math.ceil(raw / 500) * 500;
+  }, [cars, searchSettings]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -88,22 +125,53 @@ export default function App() {
             : car.is_favorite,
         is_ignored: saved.ignored.includes(car.myauto_id),
       }));
+      const demoSettings = loadDemoSettings();
       setCars(hydrated);
+      setSearchSettings(demoSettings);
+      setFilters((prev) => ({
+        ...prev,
+        maxLandedPrice: Math.max(
+          prev.maxLandedPrice,
+          demoSettings.stretch_budget_usd,
+          11500
+        ),
+      }));
       setIsDemoMode(true);
       setLoading(false);
       return;
     }
 
     try {
-      const [liveCars, runInfo] = await Promise.all([
+      const [liveCars, runInfo, liveSettings] = await Promise.all([
         fetchCarsFromSupabase(),
         fetchLatestScrapeRun(),
+        fetchSearchSettings(),
       ]);
       setCars(liveCars);
       setLatestRun(runInfo);
+      setSearchSettings(liveSettings);
+
+      const highestCar = liveCars.reduce(
+        (m, c) => Math.max(m, c.total_landed_price_usd),
+        0
+      );
+      const nextCap = Math.ceil(
+        Math.max(
+          11500,
+          liveSettings.max_price_usd,
+          liveSettings.stretch_budget_usd,
+          highestCar
+        ) / 500
+      ) * 500;
+
+      setFilters((prev) => ({
+        ...prev,
+        maxLandedPrice: Math.max(prev.maxLandedPrice, nextCap),
+      }));
       setIsDemoMode(false);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'მონაცემების ჩატვირთვა ვერ მოხერხდა';
+      const message =
+        err instanceof Error ? err.message : 'მონაცემების ჩატვირთვა ვერ მოხერხდა';
       setErrorMsg(message);
     } finally {
       setLoading(false);
@@ -113,6 +181,35 @@ export default function App() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((current) => (current === msg ? null : current));
+    }, 5000);
+  };
+
+  const handleSaveSettings = async (nextSettings: SearchSettings) => {
+    if (isDemoMode) {
+      localStorage.setItem(DEMO_SETTINGS_KEY, JSON.stringify(nextSettings));
+      setSearchSettings(nextSettings);
+    } else {
+      const saved = await saveSearchSettings(nextSettings);
+      setSearchSettings(saved);
+    }
+
+    const nextCap = Math.max(
+      11500,
+      nextSettings.max_price_usd,
+      nextSettings.stretch_budget_usd
+    );
+    setFilters((prev) => ({
+      ...prev,
+      maxLandedPrice: Math.max(prev.maxLandedPrice, nextCap),
+    }));
+
+    showToast('პარამეტრები შენახულია! შემდეგ შემოწმებაზე ბოტი ამ წესებით იმუშავებს.');
+  };
 
   const handleToggleFavorite = async (myautoId: number) => {
     let nextValue = false;
@@ -141,7 +238,7 @@ export default function App() {
       const updated = prev.map((c) => {
         if (c.myauto_id !== myautoId) return c;
         nextValue = !c.is_ignored;
-        return { ...c, is_ignored: nextValue };
+        return { ...c, is_ignored: nextValue, status: nextValue ? 'ignored' : 'active' };
       });
       if (isDemoMode) saveDemoFlags(updated);
       return updated;
@@ -151,7 +248,10 @@ export default function App() {
 
     if (!isDemoMode) {
       try {
-        await updateCarFlags(myautoId, { is_ignored: nextValue });
+        await updateCarFlags(myautoId, {
+          is_ignored: nextValue,
+          status: nextValue ? 'ignored' : 'active',
+        });
       } catch (err) {
         console.error(err);
       }
@@ -163,6 +263,18 @@ export default function App() {
       if (prev.includes(myautoId)) return prev.filter((id) => id !== myautoId);
       if (prev.length >= 3) return [...prev.slice(1), myautoId];
       return [...prev, myautoId];
+    });
+  };
+
+  const resetAllFilters = () => {
+    setFilters({
+      search: '',
+      model: 'ALL',
+      customs: 'all',
+      maxLandedPrice: maxPriceCap,
+      minAiScore: 0,
+      sortBy: 'ai_score_desc',
+      tab: 'all',
     });
   };
 
@@ -205,7 +317,7 @@ export default function App() {
             car.title,
             car.make,
             car.model,
-            car.location,
+            car.location_name || car.location,
             car.vin || '',
             car.ai_summary_ka,
             car.description,
@@ -257,9 +369,9 @@ export default function App() {
 
       {/* Top Navigation Header */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#070b14]/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 shadow-glow">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 shadow-glow">
               <Radar className="h-5 w-5" />
             </div>
             <div>
@@ -272,7 +384,9 @@ export default function App() {
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                MyAuto.ge • ბიუჯეტი ≤ $11,000 ($11,500 ტოპ AI 8.5+) • განბაჟების ავტო-კალკულატორი
+                MyAuto.ge • ბიუჯეტი ≤ ${searchSettings.max_price_usd.toLocaleString()} ($
+                {searchSettings.stretch_budget_usd.toLocaleString()} ტოპ AI 8.5+) •{' '}
+                {searchSettings.min_year}–{searchSettings.max_year} წ.
               </p>
             </div>
           </div>
@@ -280,8 +394,18 @@ export default function App() {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => setShowSettings(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25 hover:text-emerald-200"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span>⚙️ ძებნის პარამეტრები</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void loadData()}
               disabled={loading}
+              title="მონაცემების განახლება"
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-700 hover:text-white disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -291,8 +415,23 @@ export default function App() {
         </div>
       </header>
 
+      {/* Success Toast */}
+      {toastMsg && (
+        <div className="fixed right-4 top-20 z-50 flex max-w-md items-center gap-2.5 rounded-2xl border border-emerald-500/50 bg-slate-900/95 px-4 py-3 text-xs font-semibold text-emerald-200 shadow-2xl backdrop-blur-xl">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>{toastMsg}</span>
+          <button
+            type="button"
+            onClick={() => setToastMsg(null)}
+            className="ml-1 rounded-lg p-0.5 text-slate-400 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl space-y-6 px-4 pt-6 sm:px-6">
+      <main className="mx-auto max-w-7xl space-y-5 px-4 pt-6 sm:px-6">
         {errorMsg && (
           <div className="flex items-center gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
             <AlertCircle className="h-5 w-5 shrink-0 text-rose-400" />
@@ -304,10 +443,39 @@ export default function App() {
 
         <FilterBar
           filters={filters}
+          maxPriceCap={maxPriceCap}
           onChange={setFilters}
           availableModels={availableModels}
           counts={tabCounts}
         />
+
+        {/* Visible DB / Filter Status Indicator */}
+        {!loading && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-400">
+            <div className="inline-flex items-center gap-2">
+              <Database className="h-3.5 w-3.5 text-cyan-400" />
+              <span>
+                {isDemoMode ? 'დემო ბაზა:' : 'Supabase ბაზაშია:'}{' '}
+                <strong className="text-slate-200">{cars.length}</strong> მანქანა
+              </span>
+              <span>•</span>
+              <span>
+                ნაჩვენებია: <strong className="text-emerald-400">{filteredCars.length}</strong>
+              </span>
+            </div>
+
+            {cars.length > 0 && filteredCars.length < tabCounts.all && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-400 hover:text-cyan-300"
+              >
+                <RotateCcw className="h-3 w-3" />
+                ყველას ჩვენება ({tabCounts.all})
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Listings Grid */}
         {loading ? (
@@ -319,15 +487,46 @@ export default function App() {
               />
             ))}
           </div>
+        ) : cars.length === 0 && !isDemoMode ? (
+          <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-slate-800 bg-slate-900/40 px-6 py-16 text-center">
+            <Database className="h-10 w-10 text-slate-600" />
+            <h3 className="mt-3 text-base font-bold text-slate-200">
+              Supabase ბაზაში ჯერ მანქანები არ არის შენახული (0 ჩანაწერი)
+            </h3>
+            <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-400">
+              დარწმუნდით, რომ გაუშვით{' '}
+              <code className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">
+                update_schema.sql
+              </code>{' '}
+              Supabase SQL Editor-ში (RLS წესების გასასწორებლად) და შემდეგ გაუშვით GitHub Actions
+              სკრაპერი.
+            </p>
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              ხელახლა შემოწმება
+            </button>
+          </div>
         ) : filteredCars.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-slate-800 bg-slate-900/30 px-6 py-16 text-center">
             <Sparkles className="h-10 w-10 text-slate-600" />
             <h3 className="mt-3 text-base font-bold text-slate-200">
-              მითითებული ფილტრებით მანქანა ვერ მოიძებნა
+              ბაზაში არის {cars.length} მანქანა, მაგრამ მიმდინარე ფილტრებმა ყველა დამალა
             </h3>
             <p className="mt-1 max-w-md text-xs text-slate-400">
               სცადეთ მაქსიმალური ფასის გაზრდა, სხვა მოდელის არჩევა ან ფილტრების გასუფთავება.
             </p>
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              ფილტრების გასუფთავება
+            </button>
           </div>
         ) : (
           <section className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
@@ -382,6 +581,16 @@ export default function App() {
               return next;
             });
           }}
+        />
+      )}
+
+      {/* Dynamic Search Settings Modal */}
+      {showSettings && (
+        <SearchSettingsModal
+          initialSettings={searchSettings}
+          isDemoMode={isDemoMode}
+          onClose={() => setShowSettings(false)}
+          onSave={handleSaveSettings}
         />
       )}
     </div>

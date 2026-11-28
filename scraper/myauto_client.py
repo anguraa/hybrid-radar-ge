@@ -2,8 +2,8 @@
 MyAuto.ge Cloudflare-safe JSON API Client.
 
 Uses curl_cffi with Chrome TLS impersonation to query MyAuto.ge's public
-search JSON endpoints, normalizes each vehicle listing, calculates Georgian
-customs clearance, and applies strict buyer pre-filters.
+search JSON endpoints, extracts location & in-Georgia status, calculates
+Georgian customs clearance, and applies dynamic SearchSettings filters.
 """
 
 from __future__ import annotations
@@ -20,11 +20,10 @@ from config import (
     ALLOWED_FUEL_TYPE_IDS,
     EXCLUDE_RIGHT_WHEEL,
     FUEL_TYPE_LABELS,
-    MAX_MILEAGE_KM,
     MAX_PAGES_PER_MAKE,
     REQUEST_TIMEOUT_SEC,
-    STRETCH_BUDGET_USD,
     TARGET_MODELS,
+    SearchSettings,
     TargetModelRule,
 )
 from customs_calc import calculate_landed_price
@@ -33,25 +32,45 @@ logger = logging.getLogger("hybridradar.myauto")
 
 API_PRODUCTS_URL = "https://api2.myauto.ge/ka/products"
 API_MODELS_URL = "https://api2.myauto.ge/ka/getManModels"
-API_PRODUCT_DETAIL_URL = "https://api2.myauto.ge/ka/products/{car_id}"
 
-# Common MyAuto.ge location IDs -> Georgian city names
-LOCATION_MAP: dict[int, str] = {
-    2: "თბილისი",
-    3: "ქუთაისი",
-    4: "ბათუმი",
-    7: "ფოთი",
-    15: "რუსთავი",
-    21: "გორი",
-    30: "თელავი",
-    31: "ზუგდიდი",
-    34: "ახალციხე",
-    41: "ოზურგეთი",
-    48: "ბორჯომი",
-    53: "კობულეთი",
-    113: "რუსთავის ავტობაზრობა",
-    114: "კავკასიის ავტომარკეტი",
+# Georgian city / market location IDs on MyAuto.ge -> (display_name, normalized_region)
+GEORGIA_LOCATION_MAP: dict[int, tuple[str, str]] = {
+    2: ("თბილისი", "თბილისი"),
+    3: ("ქუთაისი", "ქუთაისი"),
+    4: ("ბათუმი", "ბათუმი"),
+    7: ("ფოთი", "ფოთი"),
+    15: ("რუსთავი", "რუსთავი"),
+    21: ("გორი", "გორი"),
+    30: ("თელავი", "თელავი"),
+    31: ("ზუგდიდი", "ზუგდიდი"),
+    34: ("ახალციხე", "სხვა"),
+    41: ("ოზურგეთი", "სხვა"),
+    48: ("ბორჯომი", "სხვა"),
+    53: ("კობულეთი", "ბათუმი"),
+    113: ("რუსთავის ავტობაზრობა", "რუსთავი"),
+    114: ("კავკასიის ავტომარკეტი", "რუსთავი"),
 }
+
+# Known abroad / in-transit location IDs on MyAuto.ge
+ABROAD_LOCATION_MAP: dict[int, str] = {
+    38: "გზაშია / აშშ",
+    39: "საზღვარგარეთ (გერმანია)",
+    40: "საზღვარგარეთ (იაპონია)",
+    42: "საზღვარგარეთ (ევროპა)",
+    56: "გზაშია / კორეა",
+    76: "გზაშია",
+    81: "გზაშია / აშშ პორტი",
+}
+
+ABROAD_DESC_HINTS = (
+    "გზაშია",
+    "მოდის ფოთ",
+    "მოდის ბათუმ",
+    "ამერიკაშია",
+    "აშშ-შია",
+    "კონტეინერშია",
+    "in transit",
+)
 
 GEAR_TYPE_MAP: dict[int, str] = {
     1: "მექანიკა",
@@ -88,6 +107,9 @@ class ScrapedCar:
     fuel_type: str
     transmission: str
     location: str
+    location_name: str
+    region: str
+    in_georgia: bool
     vin: str | None
     description: str
     url: str
@@ -148,31 +170,59 @@ class MyAutoClient:
         self._model_name_cache[man_id] = mapping
         return mapping
 
+    @staticmethod
+    def _resolve_location(
+        item: dict[str, Any],
+        customs_cleared: bool,
+        description: str,
+    ) -> tuple[str, str, bool]:
+        """
+        Extract (location_name, normalized_region, in_georgia) from MyAuto listing.
+        """
+        location_id = int(item.get("location_id") or 2)
+        if location_id in ABROAD_LOCATION_MAP:
+            return ABROAD_LOCATION_MAP[location_id], "საზღვარგარეთ", False
+
+        if location_id in GEORGIA_LOCATION_MAP:
+            display_name, region = GEORGIA_LOCATION_MAP[location_id]
+        else:
+            display_name, region = "საქართველო", "სხვა"
+
+        # If not customs cleared, also check description for explicit in-transit indicators
+        if not customs_cleared:
+            desc_lower = description.lower()
+            if any(hint in desc_lower for hint in ABROAD_DESC_HINTS):
+                return "გზაშია / საზღვარგარეთ", "საზღვარგარეთ", False
+
+        return display_name, region, True
+
     def _match_target_rule(
         self,
         man_id: int,
         raw_model_name: str,
         car_desc: str,
         year: int,
+        settings: SearchSettings,
     ) -> TargetModelRule | None:
-        """Check if a listing matches any configured TargetModelRule."""
+        """Check if a listing matches any enabled TargetModelRule and dynamic year range."""
+        if year < settings.min_year or year > settings.max_year:
+            return None
+
         haystack = f"{raw_model_name} {car_desc[:120]}".lower()
         model_lower = raw_model_name.lower()
 
         for rule in TARGET_MODELS:
             if rule.man_id != man_id:
                 continue
-            if year < rule.min_year:
+            if not settings.is_rule_enabled(rule):
                 continue
 
-            # Must match at least one positive keyword in model name (or title fallback)
             matched_kw = any(kw in model_lower for kw in rule.model_keywords)
             if not matched_kw and not model_lower:
                 matched_kw = any(kw in haystack for kw in rule.model_keywords)
             if not matched_kw:
                 continue
 
-            # Must not match any excluded variant (e.g., Corolla Cross, Ioniq 5, Niro EV)
             if any(ex in model_lower for ex in rule.exclude_keywords):
                 continue
 
@@ -196,7 +246,6 @@ class MyAutoClient:
 
     @staticmethod
     def _normalize_engine_cc(raw_volume: Any, model_name: str) -> int:
-        """Normalize MyAuto engine_volume (sometimes 1800, sometimes 1.8) into cc."""
         try:
             val = float(raw_volume or 0)
         except (TypeError, ValueError):
@@ -210,7 +259,6 @@ class MyAutoClient:
 
     @staticmethod
     def _normalize_mileage_km(item: dict[str, Any]) -> int:
-        """Convert mileage to kilometers (MyAuto: car_run_km or car_run + mileage_type)."""
         km = item.get("car_run_km")
         if km is not None:
             try:
@@ -219,7 +267,7 @@ class MyAutoClient:
                 pass
 
         raw_run = int(item.get("car_run") or 0)
-        mileage_type = int(item.get("mileage_type") or 1)  # 1 = km, 2 = miles
+        mileage_type = int(item.get("mileage_type") or 1)
         if mileage_type == 2:
             return int(round(raw_run * 1.60934))
         return max(0, raw_run)
@@ -229,15 +277,21 @@ class MyAutoClient:
         item: dict[str, Any],
         man_id: int,
         model_map: dict[int, str],
+        settings: SearchSettings,
     ) -> ScrapedCar | None:
         try:
             car_id = int(item["car_id"])
         except (KeyError, TypeError, ValueError):
             return None
 
-        # 1. Price check (must have a valid positive USD price <= stretch budget)
+        # 0. Skip rentals
+        if bool(item.get("for_rent")):
+            return None
+
+        # 1. Price check (must have a valid positive USD price <= effective max budget)
+        max_allowed = settings.effective_max_budget_usd
         price_usd = int(round(float(item.get("price_usd") or 0)))
-        if price_usd <= 1500 or price_usd > STRETCH_BUDGET_USD:
+        if price_usd <= 1500 or price_usd > max_allowed:
             return None
 
         # 2. Fuel type check (Hybrid or Plug-in Hybrid ONLY)
@@ -250,23 +304,28 @@ class MyAutoClient:
         if EXCLUDE_RIGHT_WHEEL and right_wheel:
             return None
 
-        # 4. Year & Target Model check
+        # 4. Year & Target Model check (dynamic settings)
         year = int(item.get("prod_year") or 0)
         model_id = int(item.get("model_id") or 0)
         raw_model_name = model_map.get(model_id, str(item.get("car_model") or ""))
         description = str(item.get("car_desc") or "").strip()
 
-        rule = self._match_target_rule(man_id, raw_model_name, description, year)
+        rule = self._match_target_rule(man_id, raw_model_name, description, year, settings)
         if not rule:
             return None
 
-        # 5. Mileage check (<= 200,000 km)
+        # 5. Mileage check (dynamic settings)
         mileage_km = self._normalize_mileage_km(item)
-        if mileage_km <= 0 or mileage_km > MAX_MILEAGE_KM:
+        if mileage_km <= 0 or mileage_km > settings.max_mileage_km:
             return None
 
-        # 6. Customs clearance & Total Landed Price check
+        # 6. Customs clearance filter & Total Landed Price check
         customs_cleared = bool(item.get("customs_passed"))
+        if settings.customs_filter == "cleared" and not customs_cleared:
+            return None
+        if settings.customs_filter == "not_cleared" and customs_cleared:
+            return None
+
         engine_cc = self._normalize_engine_cc(item.get("engine_volume"), rule.model_name)
         est_customs_usd, total_landed_usd = calculate_landed_price(
             listed_price_usd=price_usd,
@@ -277,14 +336,27 @@ class MyAutoClient:
             right_wheel=right_wheel,
         )
 
-        # Strict landed price rejection (> $11,500)
-        if total_landed_usd > STRETCH_BUDGET_USD:
+        if total_landed_usd < settings.min_price_usd or total_landed_usd > max_allowed:
             return None
 
-        # 7. Extract remaining metadata
+        # 7. Location / Region / In-Georgia filter (dynamic settings)
+        location_name, region, in_georgia = self._resolve_location(
+            item=item,
+            customs_cleared=customs_cleared,
+            description=description,
+        )
+
+        if settings.location_filter == "georgia" and not in_georgia:
+            return None
+        if settings.location_filter == "abroad" and in_georgia:
+            return None
+
+        if in_georgia and settings.regions and "ყველა" not in settings.regions:
+            if region not in settings.regions and location_name not in settings.regions:
+                return None
+
+        # 8. Extract remaining metadata
         images = self._build_images(item)
-        location_id = int(item.get("location_id") or 2)
-        location = LOCATION_MAP.get(location_id, "საქართველო")
         gear_id = int(item.get("gear_type_id") or 2)
         transmission = GEAR_TYPE_MAP.get(gear_id, "ავტომატიკა")
         vin_raw = str(item.get("vin") or "").strip().upper()
@@ -307,7 +379,10 @@ class MyAutoClient:
             engine_volume_cc=engine_cc,
             fuel_type=FUEL_TYPE_LABELS.get(fuel_id, "Hybrid"),
             transmission=transmission,
-            location=location,
+            location=location_name,
+            location_name=location_name,
+            region=region,
+            in_georgia=in_georgia,
             vin=vin,
             description=description[:2000],
             url=f"https://www.myauto.ge/ka/pr/{car_id}",
@@ -317,16 +392,20 @@ class MyAutoClient:
             rule_notes=rule.notes,
         )
 
-    def scrape_all_targets(self) -> tuple[list[ScrapedCar], int]:
+    def scrape_all_targets(self, settings: SearchSettings | None = None) -> tuple[list[ScrapedCar], int]:
         """
-        Scrape MyAuto.ge across all configured target manufacturers.
+        Scrape MyAuto.ge across all enabled target manufacturers using dynamic SearchSettings.
+        """
+        active_settings = settings or SearchSettings()
 
-        Returns:
-            (qualified_cars, total_raw_scanned)
-        """
         unique_makes: dict[int, str] = {}
         for rule in TARGET_MODELS:
-            unique_makes[rule.man_id] = rule.make
+            if active_settings.is_rule_enabled(rule):
+                unique_makes[rule.man_id] = rule.make
+
+        if not unique_makes:
+            logger.warning("No target models enabled in search_settings — skipping scan.")
+            return [], 0
 
         seen_ids: set[int] = set()
         qualified: list[ScrapedCar] = []
@@ -338,16 +417,21 @@ class MyAutoClient:
 
             for page in range(1, MAX_PAGES_PER_MAKE + 1):
                 params = {
-                    "TypeID": 0,            # Cars for sale
-                    "ForRent": 0,           # Not rental
+                    "TypeID": 0,
+                    "ForRent": 0,
                     "Mans": str(man_id),
-                    "FuelTypes": "6.10",    # Hybrid (6) & Plug-in Hybrid (10)
-                    "CurrencyID": 1,        # USD
-                    "PriceTo": STRETCH_BUDGET_USD,
-                    "MileageTo": MAX_MILEAGE_KM,
-                    "SortOrder": 1,         # Newest listings first
+                    "FuelTypes": "6.10",
+                    "CurrencyID": 1,
+                    "PriceTo": active_settings.effective_max_budget_usd,
+                    "MileageTo": active_settings.max_mileage_km,
+                    "ProdYearFrom": active_settings.min_year,
+                    "ProdYearTo": active_settings.max_year,
+                    "SortOrder": 1,
                     "Page": page,
                 }
+                if active_settings.min_price_usd > 0:
+                    params["PriceFrom"] = active_settings.min_price_usd
+
                 payload = self._get_json(API_PRODUCTS_URL, params=params)
                 if not payload:
                     break
@@ -358,12 +442,11 @@ class MyAutoClient:
 
                 total_scanned += len(items)
                 for item in items:
-                    car = self._parse_listing(item, man_id, model_map)
+                    car = self._parse_listing(item, man_id, model_map, active_settings)
                     if car and car.myauto_id not in seen_ids:
                         seen_ids.add(car.myauto_id)
                         qualified.append(car)
 
-                # Stop paging if we reached the last page
                 meta = payload.get("data", {}).get("meta", {})
                 last_page = int(meta.get("last_page") or 1)
                 if page >= last_page:
@@ -374,7 +457,7 @@ class MyAutoClient:
             time.sleep(random.uniform(0.8, 1.5))
 
         logger.info(
-            "Scan complete: %d raw listings scanned, %d matched strict criteria.",
+            "Scan complete: %d raw listings scanned, %d matched active search settings.",
             total_scanned,
             len(qualified),
         )
