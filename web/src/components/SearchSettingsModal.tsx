@@ -24,6 +24,7 @@ import {
 } from '../types/car';
 
 interface SearchSettingsModalProps {
+  userId?: string | null;
   initialSettings: SearchSettings;
   initialTelegramChatId: string;
   initialTelegramEnabled: boolean;
@@ -38,9 +39,11 @@ interface SearchSettingsModalProps {
   ) => Promise<void>;
 }
 
+const TELEGRAM_BOT_USERNAME = 'my_hybrid_radar_ge_bot';
 const FREE_MAX_MODELS = 2;
 
 export function SearchSettingsModal({
+  userId,
   initialSettings,
   initialTelegramChatId,
   initialTelegramEnabled,
@@ -195,16 +198,40 @@ export function SearchSettingsModal({
               )}
             </div>
 
+            {/* 1-Click Telegram Deep Link */}
+            {userId && !isDemoMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-slate-950/70 p-3">
+                <div className="text-xs text-slate-300">
+                  {telegramChatId ? (
+                    <span className="font-semibold text-emerald-300">
+                      ✅ Telegram მიბმულია (ID: {telegramChatId})
+                    </span>
+                  ) : (
+                    <span>დააჭირეთ ღილაკს და Telegram-ში მიაჭირეთ <b>Start</b>-ს — ავტომატურად მიებმება!</span>
+                  )}
+                </div>
+                <a
+                  href={`https://t.me/${TELEGRAM_BOT_USERNAME}?start=${encodeURIComponent(userId)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-cyan-300"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>🔗 მიაბი Telegram (1 კლიკით)</span>
+                </a>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label className="space-y-1 sm:col-span-2">
                 <span className="text-[11px] text-slate-400">
-                  თქვენი Telegram Chat ID (მიწერეთ @userinfobot-ს ან ბოტს /start)
+                  ან ჩაწერეთ Telegram Chat ID ხელით (არასავალდებულო)
                 </span>
                 <input
                   type="text"
                   value={telegramChatId}
                   onChange={(e) => setTelegramChatId(e.target.value)}
-                  placeholder="მაგ: 512345678"
+                  placeholder="ავტომატურად შეივსება Start-ზე დაჭერისას"
                   className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-sm text-white placeholder-slate-600 outline-none focus:border-cyan-500"
                 />
               </label>

@@ -102,11 +102,22 @@ class TelegramNotifier:
         for upd in updates:
             max_update_id = max(max_update_id, int(upd.get("update_id") or 0))
             msg = upd.get("message") or {}
-            text = str(msg.get("text") or "").strip().lower()
+            raw_text = str(msg.get("text") or "").strip()
+            text = raw_text.lower()
             chat = msg.get("chat") or {}
             cid = str(chat.get("id") or "").strip()
             if not cid or not text.startswith("/"):
                 continue
+
+            # Support 1-click deep link from website: /start <user_id>
+            just_linked = False
+            parts = raw_text.split(maxsplit=1)
+            if parts[0].lower().startswith("/start") and len(parts) == 2 and db:
+                candidate_uid = parts[1].strip()
+                if len(candidate_uid) >= 30 and "-" in candidate_uid:
+                    linked_profile = db.link_telegram_by_user_id(candidate_uid, cid)
+                    if linked_profile:
+                        just_linked = True
 
             profile = db.get_profile_by_chat_id(cid) if db else None
             if profile:
@@ -115,8 +126,13 @@ class TelegramNotifier:
                 plan_badge = "👑 PRO (მყისიერი)" if is_pro else "🆓 უფასო (30 წთ დაყოვნებით)"
                 models_str = ", ".join(s.target_models[:7])
                 regions_str = ", ".join(s.regions)
+                headline = (
+                    "✅ <b>Telegram წარმატებით მიება თქვენს ანგარიშს!</b>\n\n"
+                    if just_linked
+                    else "👋 <b>HybridRadar GE — თქვენი პარამეტრები</b>\n\n"
+                )
                 reply_text = (
-                    f"👋 <b>HybridRadar GE — თქვენი პარამეტრები</b>\n\n"
+                    f"{headline}"
                     f"📦 პაკეტი: <b>{plan_badge}</b>\n"
                     f"🆔 თქვენი Chat ID: <code>{cid}</code>\n\n"
                     f"💵 ბიუჯეტი: <b>${s.min_price_usd:,} – ${s.max_price_usd:,}</b> (Stretch: ${s.stretch_budget_usd:,})\n"
@@ -130,12 +146,9 @@ class TelegramNotifier:
             else:
                 reply_text = (
                     f"👋 <b>მოგესალმებით HybridRadar GE ბოტში!</b>\n\n"
-                    f"🆔 თქვენი Telegram Chat ID არის:\n"
-                    f"<code>{cid}</code>\n\n"
-                    f"📌 პერსონალური ფილტრების დასაყენებლად:\n"
-                    f"1. გახსენით საიტი და გაიარეთ უფასო რეგისტრაცია\n"
-                    f"2. დააჭირეთ <b>⚙️ ძებნის პარამეტრები</b>\n"
-                    f"3. ჩასვით თქვენი Chat ID (<code>{cid}</code>) და აირჩიეთ სასურველი მანქანები!"
+                    f"🔗 1-კლიკით მისაბმელად გახსენით საიტი, გაიარეთ უფასო რეგისტრაცია და დააჭირეთ:\n"
+                    f"<b>⚙️ ძებნის პარამეტრები → 🔗 მიაბი Telegram</b>\n\n"
+                    f"🆔 (ან ჩასვით თქვენი Chat ID ხელით: <code>{cid}</code>)"
                 )
 
             buttons = (

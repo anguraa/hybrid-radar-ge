@@ -213,6 +213,31 @@ class SupabaseDB:
             logger.debug("Multi-user profiles not available yet: %s", exc)
             return []
 
+    def link_telegram_by_user_id(self, user_id: str, chat_id: str) -> dict[str, Any] | None:
+        """Link a user's Telegram chat_id automatically via /start <user_id> deep link."""
+        if not self.client:
+            return None
+        try:
+            resp = (
+                self.client.table("profiles")
+                .update(
+                    {
+                        "telegram_chat_id": str(chat_id),
+                        "telegram_enabled": True,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                .eq("id", user_id)
+                .execute()
+            )
+            if resp.data:
+                logger.info("Auto-linked Telegram chat_id=%s to user_id=%s", chat_id, user_id)
+                return self.get_profile_by_chat_id(str(chat_id))
+            return None
+        except Exception as exc:
+            logger.warning("Failed to auto-link Telegram for user %s: %s", user_id, exc)
+            return None
+
     def get_profile_by_chat_id(self, chat_id: str) -> dict[str, Any] | None:
         if not self.client:
             return None

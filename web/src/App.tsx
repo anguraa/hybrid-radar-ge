@@ -725,6 +725,7 @@ export default function App() {
 
       {showSettings && (
         <SearchSettingsModal
+          userId={profile?.id || null}
           initialSettings={searchSettings}
           initialTelegramChatId={profile?.telegram_chat_id || ''}
           initialTelegramEnabled={profile?.telegram_enabled ?? true}
