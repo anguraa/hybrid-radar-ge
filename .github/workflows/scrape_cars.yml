@@ -1,9 +1,9 @@
-name: HybridRadar GE — Automated 15-Min Hybrid Hunter
+name: HybridRadar GE — Automated Hybrid Hunter
 
 on:
   schedule:
-    # Runs automatically every 15 minutes (100% free & reliable on public GitHub repos)
-    - cron: '*/15 * * * *'
+    # Off-peak minutes (:07 and :37) avoid GitHub's :00/:15/:30/:45 cron congestion
+    - cron: '7,37 * * * *'
   workflow_dispatch:
     # Allows manual trigger anytime from GitHub Actions tab
 
