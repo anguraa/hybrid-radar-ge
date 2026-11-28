@@ -136,8 +136,15 @@ TARGET_MODELS: list[TargetModelRule] = [
 # RUNTIME & API SETTINGS (from environment variables / GitHub Secrets)
 # =============================================================================
 
-SUPABASE_URL: str = os.getenv("SUPABASE_URL", "").strip()
-SUPABASE_SERVICE_KEY: str = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+SUPABASE_URL: str = (
+    os.getenv("SUPABASE_URL") or os.getenv("VITE_SUPABASE_URL") or ""
+).strip().strip('"').strip("'").rstrip("/")
+SUPABASE_SERVICE_KEY: str = (
+    os.getenv("SUPABASE_SERVICE_KEY")
+    or os.getenv("SUPABASE_KEY")
+    or os.getenv("SUPABASE_ANON_KEY")
+    or ""
+).strip().strip('"').strip("'")
 
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()

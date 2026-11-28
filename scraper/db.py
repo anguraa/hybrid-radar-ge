@@ -34,6 +34,19 @@ class SupabaseDB:
     def is_connected(self) -> bool:
         return self.client is not None
 
+    def health_check(self) -> tuple[bool, str]:
+        """Verify Supabase connection and read access to public.cars."""
+        if not self.client:
+            return (
+                False,
+                "SUPABASE_URL or SUPABASE_SERVICE_KEY is empty in GitHub Secrets / .env",
+            )
+        try:
+            self.client.table("cars").select("myauto_id").limit(1).execute()
+            return True, "OK"
+        except Exception as exc:
+            return False, str(exc)
+
     def get_search_settings(self) -> SearchSettings:
         """Fetch dynamic search settings (row id=1) from Supabase, or fall back to defaults."""
         if not self.client:

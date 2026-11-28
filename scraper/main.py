@@ -152,6 +152,17 @@ def run_pipeline(dry_run: bool = False) -> int:
     db = SupabaseDB()
     notifier = TelegramNotifier()
 
+    # Verify Supabase connection BEFORE scraping/notifying to prevent duplicate Telegram spam!
+    if not effective_dry_run:
+        db_ok, db_msg = db.health_check()
+        if not db_ok:
+            logger.error("CRITICAL: Supabase connection failed: %s", db_msg)
+            logger.error(
+                "Aborting run to prevent duplicate Telegram spam. "
+                "Please verify SUPABASE_URL and SUPABASE_SERVICE_KEY in GitHub Secrets."
+            )
+            return 1
+
     # Load dynamic search settings from Supabase (or defaults)
     search_settings = db.get_search_settings()
 
@@ -262,6 +273,7 @@ def run_pipeline(dry_run: bool = False) -> int:
             new_saved += 1
             continue
 
+        saved = False
         if db.is_connected:
             saved = db.upsert_car(record)
             if saved:
@@ -269,16 +281,18 @@ def run_pipeline(dry_run: bool = False) -> int:
             else:
                 db_save_failures += 1
                 logger.error(
-                    "Database upsert failed for #%d (%s) — check Supabase RLS/keys!",
+                    "Database upsert failed for #%d (%s) — skipping Telegram alert to prevent spam!",
                     car.myauto_id,
                     car.title,
                 )
-        else:
-            new_saved += 1
+                continue
 
-        should_notify = is_price_drop or (
-            ai_result.score >= search_settings.min_ai_score
-            and not (existing and existing.get("notified_telegram"))
+        should_notify = saved and (
+            is_price_drop
+            or (
+                ai_result.score >= search_settings.min_ai_score
+                and not (existing and existing.get("notified_telegram"))
+            )
         )
         if should_notify and notifier.is_configured:
             if notifier.send_deal_alert(record, is_price_drop=is_price_drop):
@@ -310,6 +324,9 @@ def run_pipeline(dry_run: bool = False) -> int:
         price_drops_found,
         alerts_sent,
     )
+    if db_save_failures > 0 and new_saved == 0:
+        logger.error("CRITICAL: All database writes failed (%d failures). Failing job.", db_save_failures)
+        return 1
     return 0
 
 
