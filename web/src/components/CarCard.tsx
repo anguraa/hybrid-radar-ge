@@ -17,12 +17,16 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Lock,
+  Crown,
 } from 'lucide-react';
 import { AIVerdict, CarListing } from '../types/car';
 
 interface CarCardProps {
   car: CarListing;
   isCompared: boolean;
+  canViewAi: boolean;
+  onOpenPricing: () => void;
   onToggleFavorite: (myautoId: number) => void;
   onToggleIgnore: (myautoId: number) => void;
   onToggleCompare: (myautoId: number) => void;
@@ -57,6 +61,8 @@ const VERDICT_META: Record<
 export function CarCard({
   car,
   isCompared,
+  canViewAi,
+  onOpenPricing,
   onToggleFavorite,
   onToggleIgnore,
   onToggleCompare,
@@ -125,13 +131,25 @@ export function CarCard({
         </div>
 
         {/* Top-right AI score pill */}
-        <div
-          className={`absolute right-3 top-3 flex h-11 w-11 flex-col items-center justify-center rounded-xl bg-gradient-to-br font-extrabold shadow-lg ${verdict.scoreClass}`}
-          title="Gemini AI შეფასება (10-ბალიანი სისტემა)"
-        >
-          <span className="text-sm leading-none">{car.ai_score.toFixed(1)}</span>
-          <span className="text-[9px] font-bold opacity-80">AI</span>
-        </div>
+        {canViewAi ? (
+          <div
+            className={`absolute right-3 top-3 flex h-11 w-11 flex-col items-center justify-center rounded-xl bg-gradient-to-br font-extrabold shadow-lg ${verdict.scoreClass}`}
+            title="Gemini AI შეფასება (10-ბალიანი სისტემა)"
+          >
+            <span className="text-sm leading-none">{car.ai_score.toFixed(1)}</span>
+            <span className="text-[9px] font-bold opacity-80">AI</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenPricing}
+            title="AI შეფასება ხელმისაწვდომია PRO-ზე"
+            className="absolute right-3 top-3 flex h-11 w-11 flex-col items-center justify-center rounded-xl border border-amber-400/50 bg-slate-950/90 text-amber-300 shadow-lg backdrop-blur-md transition hover:bg-amber-500/20"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            <span className="text-[9px] font-bold">PRO</span>
+          </button>
+        )}
 
         {/* Bottom-left customs & location badges */}
         <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-1.5">
@@ -214,103 +232,142 @@ export function CarCard({
           </div>
         </div>
 
-        {/* AI Summary */}
-        <div className="mt-3 rounded-xl border border-slate-800/70 bg-slate-950/40 p-3">
-          <p className="text-xs leading-relaxed text-slate-300">{car.ai_summary_ka}</p>
+        {/* AI Summary (PRO gated) */}
+        {canViewAi ? (
+          <div className="mt-3 rounded-xl border border-slate-800/70 bg-slate-950/40 p-3">
+            <p className="text-xs leading-relaxed text-slate-300">{car.ai_summary_ka}</p>
 
-          {car.ai_red_flags_ka.length > 0 && (
-            <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
-              <span>{car.ai_red_flags_ka[0]}</span>
-            </div>
-          )}
-
-          {/* Expandable details */}
-          {expanded && (
-            <div className="mt-3 space-y-2.5 border-t border-slate-800/80 pt-3 text-xs">
-              {car.ai_pros_ka.length > 0 && (
-                <div>
-                  <div className="mb-1 text-[11px] font-bold text-emerald-400">პლუსები:</div>
-                  <ul className="space-y-1 text-slate-300">
-                    {car.ai_pros_ka.map((pro, idx) => (
-                      <li key={idx} className="flex items-start gap-1.5">
-                        <span className="text-emerald-400">•</span>
-                        <span>{pro}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {car.ai_cons_ka.length > 0 && (
-                <div>
-                  <div className="mb-1 text-[11px] font-bold text-amber-400">
-                    მინუსები / შესამოწმებელი:
-                  </div>
-                  <ul className="space-y-1 text-slate-300">
-                    {car.ai_cons_ka.map((con, idx) => (
-                      <li key={idx} className="flex items-start gap-1.5">
-                        <span className="text-amber-400">•</span>
-                        <span>{con}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {car.ai_red_flags_ka.length > 1 && (
-                <div>
-                  <div className="mb-1 text-[11px] font-bold text-rose-400">წითელი ალმები:</div>
-                  <ul className="space-y-1 text-rose-200">
-                    {car.ai_red_flags_ka.map((flag, idx) => (
-                      <li key={idx} className="flex items-start gap-1.5">
-                        <span className="text-rose-400">!</span>
-                        <span>{flag}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {car.vin && (
-                <div className="flex items-center justify-between rounded-lg bg-slate-900 px-2.5 py-1.5">
-                  <span className="font-mono text-[11px] text-slate-300">VIN: {car.vin}</span>
-                  <button
-                    type="button"
-                    onClick={handleCopyVin}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:text-cyan-300"
-                  >
-                    {copiedVin ? (
-                      <>
-                        <Check className="h-3 w-3" /> დაკოპირდა
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" /> კოპირება
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-400 transition hover:text-cyan-300"
-          >
-            {expanded ? (
-              <>
-                აკეცვა <ChevronUp className="h-3.5 w-3.5" />
-              </>
-            ) : (
-              <>
-                სრული AI ანალიზი და VIN <ChevronDown className="h-3.5 w-3.5" />
-              </>
+            {car.ai_red_flags_ka.length > 0 && (
+              <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                <span>{car.ai_red_flags_ka[0]}</span>
+              </div>
             )}
-          </button>
-        </div>
+
+            {/* Expandable details */}
+            {expanded && (
+              <div className="mt-3 space-y-2.5 border-t border-slate-800/80 pt-3 text-xs">
+                {car.ai_pros_ka.length > 0 && (
+                  <div>
+                    <div className="mb-1 text-[11px] font-bold text-emerald-400">პლუსები:</div>
+                    <ul className="space-y-1 text-slate-300">
+                      {car.ai_pros_ka.map((pro, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <span className="text-emerald-400">•</span>
+                          <span>{pro}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {car.ai_cons_ka.length > 0 && (
+                  <div>
+                    <div className="mb-1 text-[11px] font-bold text-amber-400">
+                      მინუსები / შესამოწმებელი:
+                    </div>
+                    <ul className="space-y-1 text-slate-300">
+                      {car.ai_cons_ka.map((con, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <span className="text-amber-400">•</span>
+                          <span>{con}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {car.ai_red_flags_ka.length > 1 && (
+                  <div>
+                    <div className="mb-1 text-[11px] font-bold text-rose-400">წითელი ალმები:</div>
+                    <ul className="space-y-1 text-rose-200">
+                      {car.ai_red_flags_ka.map((flag, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <span className="text-rose-400">!</span>
+                          <span>{flag}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {car.vin && (
+                  <div className="space-y-1.5 rounded-lg bg-slate-900 px-2.5 py-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[11px] text-slate-300">VIN: {car.vin}</span>
+                      <button
+                        type="button"
+                        onClick={handleCopyVin}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:text-cyan-300"
+                      >
+                        {copiedVin ? (
+                          <>
+                            <Check className="h-3 w-3" /> დაკოპირდა
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" /> კოპირება
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <a
+                        href={`https://www.google.com/search?q=${encodeURIComponent(car.vin)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-cyan-300 hover:bg-slate-700"
+                      >
+                        🔍 Google VIN
+                      </a>
+                      <a
+                        href={`https://bidfax.info/?s=${encodeURIComponent(car.vin)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-slate-700"
+                      >
+                        🚗 Bidfax აუქციონი
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-400 transition hover:text-cyan-300"
+            >
+              {expanded ? (
+                <>
+                  აკეცვა <ChevronUp className="h-3.5 w-3.5" />
+                </>
+              ) : (
+                <>
+                  სრული AI ანალიზი და VIN <ChevronDown className="h-3.5 w-3.5" />
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="relative mt-3 overflow-hidden rounded-xl border border-amber-500/30 bg-slate-950/60 p-3">
+            <p className="select-none text-xs leading-relaxed text-slate-400 blur-[4px]">
+              AI ექსპერტის შეფასება, ფარული რისკები, აირბაგისა და აუქციონის შემოწმება, ჰიბრიდული
+              ბატარეის რეკომენდაცია და VIN ისტორია.
+            </p>
+            <div className="absolute inset-0 flex items-center justify-center bg-slate-950/40 p-2">
+              <button
+                type="button"
+                onClick={onOpenPricing}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-amber-200 backdrop-blur-md transition hover:bg-amber-500/30"
+              >
+                <Crown className="h-3.5 w-3.5 text-amber-300" />
+                <span>განბლოკე AI შეფასება (9.99 ₾/თვე)</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Action Footer */}
         <div className="mt-auto flex items-center justify-between gap-2 pt-4">

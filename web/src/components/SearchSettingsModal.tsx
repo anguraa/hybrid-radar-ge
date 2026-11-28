@@ -11,6 +11,8 @@ import {
   RotateCcw,
   Loader2,
   AlertCircle,
+  Send,
+  Crown,
 } from 'lucide-react';
 import {
   ALL_TARGET_MODELS,
@@ -23,18 +25,34 @@ import {
 
 interface SearchSettingsModalProps {
   initialSettings: SearchSettings;
+  initialTelegramChatId: string;
+  initialTelegramEnabled: boolean;
+  isPro: boolean;
   isDemoMode: boolean;
   onClose: () => void;
-  onSave: (settings: SearchSettings) => Promise<void>;
+  onOpenPricing: () => void;
+  onSave: (
+    settings: SearchSettings,
+    telegramChatId: string,
+    telegramEnabled: boolean
+  ) => Promise<void>;
 }
+
+const FREE_MAX_MODELS = 2;
 
 export function SearchSettingsModal({
   initialSettings,
+  initialTelegramChatId,
+  initialTelegramEnabled,
+  isPro,
   isDemoMode,
   onClose,
+  onOpenPricing,
   onSave,
 }: SearchSettingsModalProps) {
   const [draft, setDraft] = useState<SearchSettings>({ ...initialSettings });
+  const [telegramChatId, setTelegramChatId] = useState(initialTelegramChatId);
+  const [telegramEnabled, setTelegramEnabled] = useState(initialTelegramEnabled);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,6 +73,11 @@ export function SearchSettingsModal({
   const toggleModel = (model: string) => {
     setDraft((prev) => {
       const exists = prev.target_models.includes(model);
+      if (!exists && !isPro && prev.target_models.length >= FREE_MAX_MODELS) {
+        setError(`უფასო პაკეტზე მაქსიმუმ ${FREE_MAX_MODELS} მოდელის არჩევაა შესაძლებელი. ულიმიტოსთვის გადადით PRO-ზე.`);
+        return prev;
+      }
+      setError(null);
       const next = exists
         ? prev.target_models.filter((m) => m !== model)
         : [...prev.target_models, model];
@@ -86,7 +109,7 @@ export function SearchSettingsModal({
 
     setSaving(true);
     try {
-      await onSave(normalized);
+      await onSave(normalized, telegramChatId.trim(), telegramEnabled);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'შენახვისას მოხდა შეცდომა');
@@ -149,6 +172,53 @@ export function SearchSettingsModal({
               <span>{error}</span>
             </div>
           )}
+
+          {/* Plan Banner + Personal Telegram Link */}
+          <div className="space-y-3 rounded-2xl border border-cyan-500/30 bg-cyan-500/5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-300">
+                <Send className="h-4 w-4" />
+                <span>პერსონალური Telegram შეტყობინებები</span>
+              </div>
+              {isPro ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                  <Crown className="h-3 w-3" /> PRO — მყისიერი (10 წთ)
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenPricing}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-amber-500/30"
+                >
+                  <Crown className="h-3 w-3" /> უფასო (30 წთ დაყოვნება) → PRO
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="space-y-1 sm:col-span-2">
+                <span className="text-[11px] text-slate-400">
+                  თქვენი Telegram Chat ID (მიწერეთ @userinfobot-ს ან ბოტს /start)
+                </span>
+                <input
+                  type="text"
+                  value={telegramChatId}
+                  onChange={(e) => setTelegramChatId(e.target.value)}
+                  placeholder="მაგ: 512345678"
+                  className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-sm text-white placeholder-slate-600 outline-none focus:border-cyan-500"
+                />
+              </label>
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 sm:mt-5">
+                <span className="text-xs font-semibold text-slate-300">ჩართულია</span>
+                <input
+                  type="checkbox"
+                  checked={telegramEnabled}
+                  onChange={(e) => setTelegramEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-500"
+                />
+              </label>
+            </div>
+          </div>
 
           {/* Budget */}
           <div className="space-y-2.5 rounded-2xl border border-slate-800/80 bg-slate-900/40 p-4">

@@ -116,6 +116,29 @@ export type SortOption =
 export type ViewTab = 'all' | 'favorites' | 'price_drops' | 'ignored';
 export type CustomsFilter = 'all' | 'cleared' | 'uncleared';
 
+export type UserRole = 'user' | 'admin';
+export type SubscriptionPlan = 'free' | 'pro';
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: UserRole;
+  plan: SubscriptionPlan;
+  pro_expires_at: string | null;
+  telegram_chat_id: string | null;
+  telegram_enabled: boolean;
+  created_at: string;
+}
+
+export function isProActive(profile: UserProfile | null): boolean {
+  if (!profile) return false;
+  if (profile.role === 'admin') return true;
+  if (profile.plan !== 'pro') return false;
+  if (!profile.pro_expires_at) return true;
+  return new Date(profile.pro_expires_at).getTime() > Date.now();
+}
+
 export interface FilterState {
   search: string;
   model: string;

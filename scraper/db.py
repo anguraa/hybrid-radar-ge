@@ -178,3 +178,137 @@ class SupabaseDB:
             ).execute()
         except Exception as exc:
             logger.warning("Failed to record scrape run: %s", exc)
+
+    # =========================================================================
+    # MULTI-USER SAAS HELPERS (Profiles, Personal Filters, Free/PRO Delivery)
+    # =========================================================================
+
+    def get_subscribed_users(self) -> list[dict[str, Any]]:
+        """Return all users with telegram_chat_id + telegram_enabled=True, joined with their personal settings."""
+        if not self.client:
+            return []
+        try:
+            prof_resp = (
+                self.client.table("profiles")
+                .select("id, email, full_name, role, plan, pro_expires_at, telegram_chat_id, telegram_enabled")
+                .eq("telegram_enabled", True)
+                .not_.is_("telegram_chat_id", "null")
+                .execute()
+            )
+            profiles = [p for p in (prof_resp.data or []) if str(p.get("telegram_chat_id") or "").strip()]
+            if not profiles:
+                return []
+
+            settings_resp = self.client.table("user_search_settings").select("*").execute()
+            settings_by_uid = {row["user_id"]: row for row in (settings_resp.data or [])}
+
+            result: list[dict[str, Any]] = []
+            for p in profiles:
+                s_row = settings_by_uid.get(p["id"])
+                p["settings"] = SearchSettings.from_db_row(s_row) if s_row else SearchSettings()
+                result.append(p)
+            return result
+        except Exception as exc:
+            # Table may not exist yet before saas_upgrade.sql is run
+            logger.debug("Multi-user profiles not available yet: %s", exc)
+            return []
+
+    def get_profile_by_chat_id(self, chat_id: str) -> dict[str, Any] | None:
+        if not self.client:
+            return None
+        try:
+            resp = (
+                self.client.table("profiles")
+                .select("id, email, full_name, role, plan, pro_expires_at, telegram_chat_id, telegram_enabled")
+                .eq("telegram_chat_id", str(chat_id))
+                .limit(1)
+                .execute()
+            )
+            if not resp.data:
+                return None
+            profile = resp.data[0]
+            s_resp = (
+                self.client.table("user_search_settings")
+                .select("*")
+                .eq("user_id", profile["id"])
+                .limit(1)
+                .execute()
+            )
+            profile["settings"] = (
+                SearchSettings.from_db_row(s_resp.data[0]) if s_resp.data else SearchSettings()
+            )
+            return profile
+        except Exception:
+            return None
+
+    def get_recent_cars(self, hours: int = 24) -> list[dict[str, Any]]:
+        """Fetch cars seen in the last N hours for multi-user matching (including 30-min delayed Free alerts)."""
+        if not self.client:
+            return []
+        try:
+            cutoff = datetime.fromtimestamp(
+                datetime.now(timezone.utc).timestamp() - hours * 3600, tz=timezone.utc
+            ).isoformat()
+            resp = (
+                self.client.table("cars")
+                .select("*")
+                .gte("first_seen_at", cutoff)
+                .order("ai_score", desc=True)
+                .limit(120)
+                .execute()
+            )
+            return resp.data or []
+        except Exception as exc:
+            logger.warning("Failed to fetch recent cars: %s", exc)
+            return []
+
+    def has_user_been_notified(self, user_id: str, myauto_id: int, is_price_drop: bool = False) -> bool:
+        if not self.client:
+            return False
+        try:
+            resp = (
+                self.client.table("user_notifications")
+                .select("id")
+                .eq("user_id", user_id)
+                .eq("myauto_id", myauto_id)
+                .eq("is_price_drop", is_price_drop)
+                .limit(1)
+                .execute()
+            )
+            return bool(resp.data)
+        except Exception:
+            return False
+
+    def count_user_notifications_today(self, user_id: str) -> int:
+        if not self.client:
+            return 0
+        try:
+            since = datetime.fromtimestamp(
+                datetime.now(timezone.utc).timestamp() - 24 * 3600, tz=timezone.utc
+            ).isoformat()
+            resp = (
+                self.client.table("user_notifications")
+                .select("id", count="exact")
+                .eq("user_id", user_id)
+                .gte("sent_at", since)
+                .execute()
+            )
+            return int(resp.count or len(resp.data or []))
+        except Exception:
+            return 0
+
+    def record_user_notification(self, user_id: str, myauto_id: int, is_price_drop: bool = False) -> None:
+        if not self.client:
+            return
+        try:
+            self.client.table("user_notifications").upsert(
+                {
+                    "user_id": user_id,
+                    "myauto_id": myauto_id,
+                    "is_price_drop": is_price_drop,
+                    "sent_at": datetime.now(timezone.utc).isoformat(),
+                },
+                on_conflict="user_id,myauto_id,is_price_drop",
+            ).execute()
+        except Exception as exc:
+            logger.warning("Failed to record user notification: %s", exc)

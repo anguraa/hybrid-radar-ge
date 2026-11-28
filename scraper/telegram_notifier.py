@@ -34,12 +34,19 @@ class TelegramNotifier:
     def is_configured(self) -> bool:
         return bool(self.token and self.chat_id)
 
-    def send_deal_alert(self, car: dict[str, Any], is_price_drop: bool = False) -> bool:
-        if not self.is_configured:
+    def send_deal_alert(
+        self,
+        car: dict[str, Any],
+        is_price_drop: bool = False,
+        chat_id: str | None = None,
+        is_pro: bool = True,
+    ) -> bool:
+        target_chat = (chat_id or self.chat_id or "").strip()
+        if not self.token or not target_chat:
             logger.info("Telegram not configured — skipping alert for #%s", car.get("myauto_id"))
             return False
 
-        caption = self._format_caption(car, is_price_drop=is_price_drop)
+        caption = self._format_caption(car, is_price_drop=is_price_drop, is_pro=is_pro)
         reply_markup = self._build_buttons(car)
         image_url = car.get("image_url")
 
@@ -47,7 +54,7 @@ class TelegramNotifier:
             ok = self._post_telegram(
                 "sendPhoto",
                 {
-                    "chat_id": self.chat_id,
+                    "chat_id": target_chat,
                     "photo": image_url,
                     "caption": caption[:1024],
                     "parse_mode": "HTML",
@@ -57,17 +64,104 @@ class TelegramNotifier:
             if ok:
                 return True
 
-        # Fallback to text message if photo upload/URL fails
         return self._post_telegram(
             "sendMessage",
             {
-                "chat_id": self.chat_id,
+                "chat_id": target_chat,
                 "text": caption[:4096],
                 "parse_mode": "HTML",
                 "disable_web_page_preview": False,
                 "reply_markup": reply_markup,
             },
         )
+
+    def process_bot_commands(self, db: Any) -> int:
+        """
+        Zero-server interactive Telegram bot replies!
+        Polls pending /start, /myfilters, /id, /help messages and replies with the
+        user's Chat ID and current active search settings.
+        """
+        if not self.token:
+            return 0
+
+        url = f"https://api.telegram.org/bot{self.token}/getUpdates"
+        try:
+            resp = requests.get(url, params={"timeout": 1, "limit": 30}, timeout=REQUEST_TIMEOUT_SEC)
+            if resp.status_code != 200 or not resp.json().get("ok"):
+                return 0
+            updates = resp.json().get("result") or []
+        except Exception as exc:
+            logger.debug("getUpdates skipped: %s", exc)
+            return 0
+
+        if not updates:
+            return 0
+
+        replied = 0
+        max_update_id = 0
+        for upd in updates:
+            max_update_id = max(max_update_id, int(upd.get("update_id") or 0))
+            msg = upd.get("message") or {}
+            text = str(msg.get("text") or "").strip().lower()
+            chat = msg.get("chat") or {}
+            cid = str(chat.get("id") or "").strip()
+            if not cid or not text.startswith("/"):
+                continue
+
+            profile = db.get_profile_by_chat_id(cid) if db else None
+            if profile:
+                s = profile["settings"]
+                is_pro = profile.get("role") == "admin" or profile.get("plan") == "pro"
+                plan_badge = "👑 PRO (მყისიერი)" if is_pro else "🆓 უფასო (30 წთ დაყოვნებით)"
+                models_str = ", ".join(s.target_models[:7])
+                regions_str = ", ".join(s.regions)
+                reply_text = (
+                    f"👋 <b>HybridRadar GE — თქვენი პარამეტრები</b>\n\n"
+                    f"📦 პაკეტი: <b>{plan_badge}</b>\n"
+                    f"🆔 თქვენი Chat ID: <code>{cid}</code>\n\n"
+                    f"💵 ბიუჯეტი: <b>${s.min_price_usd:,} – ${s.max_price_usd:,}</b> (Stretch: ${s.stretch_budget_usd:,})\n"
+                    f"📅 წელი: <b>{s.min_year} – {s.max_year}</b>\n"
+                    f"🛣 მაქს. გარბენი: <b>{s.max_mileage_km:,} კმ</b>\n"
+                    f"📍 რეგიონი: <b>{html.escape(regions_str)}</b>\n"
+                    f"🚗 მოდელები: <b>{html.escape(models_str)}</b>\n"
+                    f"⭐ მინ. AI ქულა: <b>{s.min_ai_score:.1f}/10</b>\n\n"
+                    f"⚙️ ფილტრების შესაცვლელად გახსენით საიტი და დააჭირეთ „⚙️ ძებნის პარამეტრები“."
+                )
+            else:
+                reply_text = (
+                    f"👋 <b>მოგესალმებით HybridRadar GE ბოტში!</b>\n\n"
+                    f"🆔 თქვენი Telegram Chat ID არის:\n"
+                    f"<code>{cid}</code>\n\n"
+                    f"📌 პერსონალური ფილტრების დასაყენებლად:\n"
+                    f"1. გახსენით საიტი და გაიარეთ უფასო რეგისტრაცია\n"
+                    f"2. დააჭირეთ <b>⚙️ ძებნის პარამეტრები</b>\n"
+                    f"3. ჩასვით თქვენი Chat ID (<code>{cid}</code>) და აირჩიეთ სასურველი მანქანები!"
+                )
+
+            buttons = (
+                {"inline_keyboard": [[{"text": "🌐 გახსენი HybridRadar GE", "url": DASHBOARD_URL}]]}
+                if DASHBOARD_URL
+                else None
+            )
+            payload: dict[str, Any] = {
+                "chat_id": cid,
+                "text": reply_text,
+                "parse_mode": "HTML",
+            }
+            if buttons:
+                payload["reply_markup"] = buttons
+
+            if self._post_telegram("sendMessage", payload):
+                replied += 1
+
+        # Acknowledge processed updates so we don't reply twice
+        if max_update_id > 0:
+            try:
+                requests.get(url, params={"offset": max_update_id + 1, "timeout": 0}, timeout=10)
+            except Exception:
+                pass
+
+        return replied
 
     def _post_telegram(self, method: str, payload: dict[str, Any]) -> bool:
         url = f"https://api.telegram.org/bot{self.token}/{method}"
@@ -91,7 +185,7 @@ class TelegramNotifier:
         return {"inline_keyboard": [row]}
 
     @staticmethod
-    def _format_caption(car: dict[str, Any], is_price_drop: bool) -> str:
+    def _format_caption(car: dict[str, Any], is_price_drop: bool, is_pro: bool = True) -> str:
         title = html.escape(str(car.get("title", "")))
         score = float(car.get("ai_score") or 0.0)
         verdict = VERDICT_LABELS_KA.get(str(car.get("ai_verdict", "FAIR")), "⚖️ შეფასებული")
@@ -123,7 +217,18 @@ class TelegramNotifier:
         in_georgia = car.get("in_georgia", True)
         loc_icon = "📍" if in_georgia else "🚢"
         vin = car.get("vin")
-        vin_line = f"\n🔑 VIN: <code>{html.escape(str(vin))}</code>" if vin else ""
+        vin_line = f"\n🔑 VIN: <code>{html.escape(str(vin))}</code>" if (vin and is_pro) else ""
+
+        if not is_pro:
+            return (
+                f"{header}"
+                f"🚘 <b>{title}</b>\n\n"
+                f"{price_line}\n"
+                f"{customs_line}\n"
+                f"🛣 გარბენი: <b>{mileage:,} კმ</b> | ⚙️ {engine_l:.1f}L {html.escape(str(car.get('fuel_type', 'Hybrid')))}\n"
+                f"{loc_icon} {location_name}\n\n"
+                f"🔒 <i>AI ექსპერტის შეფასება, წითელი ალმები და მყისიერი შეტყობინება (30 წთ დაყოვნების გარეშე) ხელმისაწვდომია <b>PRO</b>-ზე (9.99 ₾/თვე).</i>"
+            )
 
         summary = html.escape(str(car.get("ai_summary_ka") or ""))
         pros = car.get("ai_pros_ka") or []

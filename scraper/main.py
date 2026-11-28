@@ -168,8 +168,16 @@ def run_pipeline(dry_run: bool = False) -> int:
             )
             return 1
 
+        # Reply to any pending /start or /myfilters commands sent to the Telegram bot
+        replied = notifier.process_bot_commands(db)
+        if replied:
+            logger.info("Replied to %d interactive Telegram bot commands.", replied)
+
     # Load dynamic search settings from Supabase (or defaults)
     search_settings = db.get_search_settings()
+    subscribed_users = db.get_subscribed_users() if not effective_dry_run else []
+    if subscribed_users:
+        logger.info("Found %d subscribed users with personal Telegram filters.", len(subscribed_users))
 
     new_saved = 0
     db_save_failures = 0
@@ -299,10 +307,20 @@ def run_pipeline(dry_run: bool = False) -> int:
                 and not (existing and existing.get("notified_telegram"))
             )
         )
-        if should_notify and notifier.is_configured:
-            if notifier.send_deal_alert(record, is_price_drop=is_price_drop):
+        # Send to default admin TELEGRAM_CHAT_ID (when not already covered by a subscribed user)
+        subscribed_chat_ids = {str(u.get("telegram_chat_id") or "").strip() for u in subscribed_users}
+        if (
+            should_notify
+            and notifier.is_configured
+            and notifier.chat_id not in subscribed_chat_ids
+        ):
+            if notifier.send_deal_alert(record, is_price_drop=is_price_drop, is_pro=True):
                 alerts_sent += 1
                 db.mark_notified(car.myauto_id)
+
+    # Multi-user Free/PRO personalized Telegram dispatch
+    if not effective_dry_run and subscribed_users:
+        alerts_sent += _dispatch_multi_user_alerts(db, notifier, subscribed_users)
 
     if not effective_dry_run:
         db.record_scrape_run(
@@ -333,6 +351,129 @@ def run_pipeline(dry_run: bool = False) -> int:
         logger.error("CRITICAL: All database writes failed (%d failures). Failing job.", db_save_failures)
         return 1
     return 0
+
+
+def _is_user_pro(profile: dict[str, Any]) -> bool:
+    if profile.get("role") == "admin":
+        return True
+    if profile.get("plan") != "pro":
+        return False
+    exp = profile.get("pro_expires_at")
+    if not exp:
+        return True
+    try:
+        exp_dt = datetime.fromisoformat(str(exp).replace("Z", "+00:00"))
+        return exp_dt > datetime.now(timezone.utc)
+    except Exception:
+        return False
+
+
+def _car_matches_user_settings(car: dict[str, Any], s: SearchSettings, is_pro: bool) -> bool:
+    landed = int(car.get("total_landed_price_usd") or car.get("price_usd") or 0)
+    score = float(car.get("ai_score") or 0.0)
+    year = int(car.get("year") or 0)
+    mileage = int(car.get("mileage_km") or 0)
+
+    if landed < s.min_price_usd:
+        return False
+    if not passes_final_budget_rule(landed, score, s.max_price_usd, s.stretch_budget_usd):
+        return False
+    if year < s.min_year or year > s.max_year:
+        return False
+    if mileage > s.max_mileage_km:
+        return False
+
+    customs_cleared = bool(car.get("customs_cleared"))
+    if s.customs_filter == "cleared" and not customs_cleared:
+        return False
+    if s.customs_filter == "not_cleared" and customs_cleared:
+        return False
+
+    in_georgia = car.get("in_georgia", True) is not False
+    if s.location_filter == "georgia" and not in_georgia:
+        return False
+    if s.location_filter == "abroad" and in_georgia:
+        return False
+
+    if in_georgia and s.regions and "ყველა" not in s.regions:
+        loc_name = str(car.get("location_name") or car.get("location") or "")
+        if not any(r in loc_name for r in s.regions):
+            return False
+
+    # Model match (Free users capped to their first 2 models)
+    allowed_models = s.target_models if is_pro else s.target_models[:2]
+    if allowed_models:
+        car_full = f"{car.get('make', '')} {car.get('model', '')}".lower()
+        if not any(
+            m.lower() in car_full or car_full in m.lower()
+            for m in allowed_models
+        ):
+            return False
+
+    if is_pro and score < s.min_ai_score:
+        return False
+    return True
+
+
+def _dispatch_multi_user_alerts(
+    db: SupabaseDB,
+    notifier: TelegramNotifier,
+    subscribed_users: list[dict[str, Any]],
+) -> int:
+    """
+    Send personalized Telegram alerts to all registered users:
+      - PRO/Admin: instant alerts + price drops + full AI score
+      - Free: 30-minute delay, max 5 alerts/day, max 2 models, no price-drop alerts
+    """
+    recent_cars = db.get_recent_cars(hours=24)
+    if not recent_cars:
+        return 0
+
+    now = datetime.now(timezone.utc)
+    sent_total = 0
+
+    for user in subscribed_users:
+        uid = str(user["id"])
+        chat_id = str(user.get("telegram_chat_id") or "").strip()
+        if not chat_id:
+            continue
+
+        is_pro = _is_user_pro(user)
+        settings: SearchSettings = user["settings"]
+        sent_today = 0 if is_pro else db.count_user_notifications_today(uid)
+
+        for car in recent_cars:
+            if not is_pro and sent_today >= 5:
+                break
+
+            is_drop = bool(car.get("price_dropped"))
+            if is_drop and not is_pro:
+                is_drop = False
+
+            # Free tier: 30-minute delay after car was first discovered
+            if not is_pro:
+                first_seen_raw = car.get("first_seen_at")
+                if first_seen_raw:
+                    try:
+                        seen_dt = datetime.fromisoformat(str(first_seen_raw).replace("Z", "+00:00"))
+                        if (now - seen_dt).total_seconds() < 1800:
+                            continue
+                    except Exception:
+                        pass
+
+            if not _car_matches_user_settings(car, settings, is_pro=is_pro):
+                continue
+
+            car_id = int(car["myauto_id"])
+            if db.has_user_been_notified(uid, car_id, is_price_drop=is_drop):
+                continue
+
+            if notifier.send_deal_alert(car, is_price_drop=is_drop, chat_id=chat_id, is_pro=is_pro):
+                db.record_user_notification(uid, car_id, is_price_drop=is_drop)
+                sent_total += 1
+                sent_today += 1
+
+    return sent_total
 
 
 def main() -> None:

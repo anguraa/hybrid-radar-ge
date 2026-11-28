@@ -11,6 +11,10 @@ import {
   CheckCircle2,
   Database,
   RotateCcw,
+  LogIn,
+  LogOut,
+  Crown,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   CarListing,
@@ -18,21 +22,30 @@ import {
   FilterState,
   ScrapeRunInfo,
   SearchSettings,
+  UserProfile,
+  isProActive,
 } from './types/car';
 import { MOCK_CARS } from './data/mockCars';
 import {
   fetchCarsFromSupabase,
   fetchLatestScrapeRun,
+  fetchMyProfile,
   fetchSearchSettings,
   isSupabaseConfigured,
-  saveSearchSettings,
-  updateCarFlags,
+  savePersonalCarAction,
+  savePersonalSearchSettings,
+  signOutUser,
+  supabase,
+  updateMyTelegram,
 } from './lib/supabase';
 import { StatsBento } from './components/StatsBento';
 import { FilterBar } from './components/FilterBar';
 import { CarCard } from './components/CarCard';
 import { CompareModal } from './components/CompareModal';
 import { SearchSettingsModal } from './components/SearchSettingsModal';
+import { AuthModal } from './components/AuthModal';
+import { PricingModal } from './components/PricingModal';
+import { AdminPanelModal } from './components/AdminPanelModal';
 
 const DEMO_STORAGE_KEY = 'hybridradar_demo_flags_v1';
 const DEMO_SETTINGS_KEY = 'hybridradar_demo_settings_v1';
@@ -82,6 +95,8 @@ export default function App() {
   const [cars, setCars] = useState<CarListing[]>([]);
   const [latestRun, setLatestRun] = useState<ScrapeRunInfo | null>(null);
   const [searchSettings, setSearchSettings] = useState<SearchSettings>(DEFAULT_SEARCH_SETTINGS);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+
   const [isDemoMode, setIsDemoMode] = useState<boolean>(!isSupabaseConfigured);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -90,6 +105,9 @@ export default function App() {
   const [compareIds, setCompareIds] = useState<number[]>([]);
   const [showCompare, setShowCompare] = useState<boolean>(false);
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [showAuth, setShowAuth] = useState<boolean>(false);
+  const [showPricing, setShowPricing] = useState<boolean>(false);
+  const [showAdmin, setShowAdmin] = useState<boolean>(false);
 
   const [filters, setFilters] = useState<FilterState>({
     search: '',
@@ -100,6 +118,9 @@ export default function App() {
     sortBy: 'ai_score_desc',
     tab: 'all',
   });
+
+  const userIsPro = isDemoMode || isProActive(profile);
+  const userIsAdmin = Boolean(profile && profile.role === 'admin');
 
   const maxPriceCap = useMemo(() => {
     const highestCar = cars.reduce((m, c) => Math.max(m, c.total_landed_price_usd), 0);
@@ -115,7 +136,7 @@ export default function App() {
     setLoading(true);
     setErrorMsg(null);
 
-    if (!isSupabaseConfigured) {
+    if (!isSupabaseConfigured || !supabase) {
       const saved = loadDemoFlags();
       const hydrated = MOCK_CARS.map((car) => ({
         ...car,
@@ -142,11 +163,17 @@ export default function App() {
     }
 
     try {
-      const [liveCars, runInfo, liveSettings] = await Promise.all([
-        fetchCarsFromSupabase(),
+      const { data: sessionData } = await supabase.auth.getSession();
+      const userId = sessionData.session?.user?.id || null;
+
+      const [liveProfile, liveCars, runInfo, liveSettings] = await Promise.all([
+        userId ? fetchMyProfile(userId) : Promise.resolve(null),
+        fetchCarsFromSupabase(userId),
         fetchLatestScrapeRun(),
-        fetchSearchSettings(),
+        fetchSearchSettings(userId),
       ]);
+
+      setProfile(liveProfile);
       setCars(liveCars);
       setLatestRun(runInfo);
       setSearchSettings(liveSettings);
@@ -155,14 +182,15 @@ export default function App() {
         (m, c) => Math.max(m, c.total_landed_price_usd),
         0
       );
-      const nextCap = Math.ceil(
-        Math.max(
-          11500,
-          liveSettings.max_price_usd,
-          liveSettings.stretch_budget_usd,
-          highestCar
-        ) / 500
-      ) * 500;
+      const nextCap =
+        Math.ceil(
+          Math.max(
+            11500,
+            liveSettings.max_price_usd,
+            liveSettings.stretch_budget_usd,
+            highestCar
+          ) / 500
+        ) * 500;
 
       setFilters((prev) => ({
         ...prev,
@@ -180,6 +208,13 @@ export default function App() {
 
   useEffect(() => {
     void loadData();
+    if (!supabase) return;
+    const { data: listener } = supabase.auth.onAuthStateChange(() => {
+      void loadData();
+    });
+    return () => {
+      listener.subscription.unsubscribe();
+    };
   }, [loadData]);
 
   const showToast = (msg: string) => {
@@ -189,13 +224,40 @@ export default function App() {
     }, 5000);
   };
 
-  const handleSaveSettings = async (nextSettings: SearchSettings) => {
+  const handleOpenSettings = () => {
+    if (!isDemoMode && !profile) {
+      setShowAuth(true);
+      showToast('პერსონალური ფილტრებისა და Telegram-ის დასაყენებლად შედით ანგარიშში.');
+      return;
+    }
+    setShowSettings(true);
+  };
+
+  const handleSaveSettings = async (
+    nextSettings: SearchSettings,
+    telegramChatId: string,
+    telegramEnabled: boolean
+  ) => {
     if (isDemoMode) {
       localStorage.setItem(DEMO_SETTINGS_KEY, JSON.stringify(nextSettings));
       setSearchSettings(nextSettings);
-    } else {
-      const saved = await saveSearchSettings(nextSettings);
+    } else if (profile) {
+      const saved = await savePersonalSearchSettings(
+        profile.id,
+        nextSettings,
+        profile.role === 'admin'
+      );
+      await updateMyTelegram(profile.id, telegramChatId, telegramEnabled);
       setSearchSettings(saved);
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              telegram_chat_id: telegramChatId || null,
+              telegram_enabled: telegramEnabled,
+            }
+          : prev
+      );
     }
 
     const nextCap = Math.max(
@@ -211,21 +273,34 @@ export default function App() {
     showToast('პარამეტრები შენახულია! შემდეგ შემოწმებაზე ბოტი ამ წესებით იმუშავებს.');
   };
 
+  const handleSignOut = async () => {
+    await signOutUser();
+    setProfile(null);
+    showToast('თქვენ გამოხვედით ანგარიშიდან.');
+  };
+
   const handleToggleFavorite = async (myautoId: number) => {
-    let nextValue = false;
+    if (!isDemoMode && !profile) {
+      setShowAuth(true);
+      return;
+    }
+
+    let nextFav = false;
+    let currentIgnored = false;
     setCars((prev) => {
       const updated = prev.map((c) => {
         if (c.myauto_id !== myautoId) return c;
-        nextValue = !c.is_favorite;
-        return { ...c, is_favorite: nextValue };
+        nextFav = !c.is_favorite;
+        currentIgnored = c.is_ignored;
+        return { ...c, is_favorite: nextFav };
       });
       if (isDemoMode) saveDemoFlags(updated);
       return updated;
     });
 
-    if (!isDemoMode) {
+    if (!isDemoMode && profile) {
       try {
-        await updateCarFlags(myautoId, { is_favorite: nextValue });
+        await savePersonalCarAction(profile.id, myautoId, nextFav, currentIgnored);
       } catch (err) {
         console.error(err);
       }
@@ -233,12 +308,19 @@ export default function App() {
   };
 
   const handleToggleIgnore = async (myautoId: number) => {
-    let nextValue = false;
+    if (!isDemoMode && !profile) {
+      setShowAuth(true);
+      return;
+    }
+
+    let nextIgnored = false;
+    let currentFav = false;
     setCars((prev) => {
       const updated = prev.map((c) => {
         if (c.myauto_id !== myautoId) return c;
-        nextValue = !c.is_ignored;
-        return { ...c, is_ignored: nextValue, status: nextValue ? 'ignored' : 'active' };
+        nextIgnored = !c.is_ignored;
+        currentFav = c.is_favorite;
+        return { ...c, is_ignored: nextIgnored };
       });
       if (isDemoMode) saveDemoFlags(updated);
       return updated;
@@ -246,12 +328,9 @@ export default function App() {
 
     setCompareIds((prev) => prev.filter((id) => id !== myautoId));
 
-    if (!isDemoMode) {
+    if (!isDemoMode && profile) {
       try {
-        await updateCarFlags(myautoId, {
-          is_ignored: nextValue,
-          status: nextValue ? 'ignored' : 'active',
-        });
+        await savePersonalCarAction(profile.id, myautoId, currentFav, nextIgnored);
       } catch (err) {
         console.error(err);
       }
@@ -369,7 +448,7 @@ export default function App() {
 
       {/* Top Navigation Header */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#070b14]/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 shadow-glow">
               <Radar className="h-5 w-5" />
@@ -379,37 +458,91 @@ export default function App() {
                 <h1 className="text-lg font-extrabold tracking-tight text-white">
                   HybridRadar <span className="text-emerald-400">GE</span>
                 </h1>
-                <span className="hidden rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-300 sm:inline-flex">
-                  AI ჰიბრიდების რადარი
-                </span>
+                {profile && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                      userIsPro
+                        ? 'border border-amber-400/40 bg-amber-500/20 text-amber-300'
+                        : 'border border-slate-700 bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {userIsAdmin ? '🛡️ ADMIN • PRO' : userIsPro ? '👑 PRO' : '🆓 უფასო'}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400">
-                MyAuto.ge • ბიუჯეტი ≤ ${searchSettings.max_price_usd.toLocaleString()} ($
-                {searchSettings.stretch_budget_usd.toLocaleString()} ტოპ AI 8.5+) •{' '}
+                MyAuto.ge • ბიუჯეტი ≤ ${searchSettings.max_price_usd.toLocaleString()} •{' '}
                 {searchSettings.min_year}–{searchSettings.max_year} წ.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* PRO Pricing Button (shown if not PRO) */}
+            {!userIsPro && (
+              <button
+                type="button"
+                onClick={() => setShowPricing(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-300 transition hover:bg-amber-500/25"
+              >
+                <Crown className="h-3.5 w-3.5" />
+                <span>PRO — 9.99 ₾</span>
+              </button>
+            )}
+
+            {/* Admin-Only Panel Button (completely hidden for non-admins!) */}
+            {userIsAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowAdmin(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-bold text-amber-300 transition hover:bg-amber-500/25"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>ადმინი</span>
+              </button>
+            )}
+
+            {/* Personal Search Settings Button */}
             <button
               type="button"
-              onClick={() => setShowSettings(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25 hover:text-emerald-200"
+              onClick={handleOpenSettings}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25"
             >
               <Settings className="h-3.5 w-3.5" />
               <span>⚙️ ძებნის პარამეტრები</span>
             </button>
+
+            {/* Auth Button */}
+            {!isDemoMode &&
+              (profile ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  title={`გასვლა (${profile.email})`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:border-slate-700 hover:text-white"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">გასვლა</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowAuth(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-emerald-400"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>შესვლა</span>
+                </button>
+              ))}
 
             <button
               type="button"
               onClick={() => void loadData()}
               disabled={loading}
               title="მონაცემების განახლება"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-700 hover:text-white disabled:opacity-50"
+              className="rounded-xl border border-slate-800 bg-slate-900/80 p-2 text-slate-300 transition hover:border-slate-700 hover:text-white disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">განახლება</span>
             </button>
           </div>
         </div>
@@ -494,12 +627,7 @@ export default function App() {
               Supabase ბაზაში ჯერ მანქანები არ არის შენახული (0 ჩანაწერი)
             </h3>
             <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-400">
-              დარწმუნდით, რომ გაუშვით{' '}
-              <code className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">
-                update_schema.sql
-              </code>{' '}
-              Supabase SQL Editor-ში (RLS წესების გასასწორებლად) და შემდეგ გაუშვით GitHub Actions
-              სკრაპერი.
+              გაუშვით GitHub Actions სკრაპერი — რამდენიმე წამში მანქანები გამოჩნდება.
             </p>
             <button
               type="button"
@@ -535,6 +663,8 @@ export default function App() {
                 key={car.myauto_id}
                 car={car}
                 isCompared={compareIds.includes(car.myauto_id)}
+                canViewAi={userIsPro}
+                onOpenPricing={() => setShowPricing(true)}
                 onToggleFavorite={handleToggleFavorite}
                 onToggleIgnore={handleToggleIgnore}
                 onToggleCompare={handleToggleCompare}
@@ -569,7 +699,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Compare Modal */}
+      {/* Modals */}
       {showCompare && (
         <CompareModal
           cars={comparedCars}
@@ -584,13 +714,47 @@ export default function App() {
         />
       )}
 
-      {/* Dynamic Search Settings Modal */}
       {showSettings && (
         <SearchSettingsModal
           initialSettings={searchSettings}
+          initialTelegramChatId={profile?.telegram_chat_id || ''}
+          initialTelegramEnabled={profile?.telegram_enabled ?? true}
+          isPro={userIsPro}
           isDemoMode={isDemoMode}
           onClose={() => setShowSettings(false)}
+          onOpenPricing={() => {
+            setShowSettings(false);
+            setShowPricing(true);
+          }}
           onSave={handleSaveSettings}
+        />
+      )}
+
+      {showAuth && (
+        <AuthModal
+          onClose={() => setShowAuth(false)}
+          onSuccess={() => {
+            showToast('კეთილი იყოს თქვენი მობრძანება HybridRadar GE-ზე!');
+            void loadData();
+          }}
+        />
+      )}
+
+      {showPricing && (
+        <PricingModal
+          profile={profile}
+          onClose={() => setShowPricing(false)}
+          onOpenAuth={() => {
+            setShowPricing(false);
+            setShowAuth(true);
+          }}
+        />
+      )}
+
+      {showAdmin && userIsAdmin && profile && (
+        <AdminPanelModal
+          currentUserId={profile.id}
+          onClose={() => setShowAdmin(false)}
         />
       )}
     </div>
