@@ -9,9 +9,23 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def normalize_supabase_url(raw: str) -> str:
+    """Ensure SUPABASE_URL is strictly https://<project>.supabase.co with no extra path (fixes PGRST125)."""
+    cleaned = raw.strip().strip('"').strip("'").rstrip("/")
+    if not cleaned:
+        return ""
+    if not cleaned.startswith(("http://", "https://")):
+        cleaned = f"https://{cleaned}"
+    parsed = urlsplit(cleaned)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return cleaned
 
 
 # =============================================================================
@@ -136,9 +150,9 @@ TARGET_MODELS: list[TargetModelRule] = [
 # RUNTIME & API SETTINGS (from environment variables / GitHub Secrets)
 # =============================================================================
 
-SUPABASE_URL: str = (
+SUPABASE_URL: str = normalize_supabase_url(
     os.getenv("SUPABASE_URL") or os.getenv("VITE_SUPABASE_URL") or ""
-).strip().strip('"').strip("'").rstrip("/")
+)
 SUPABASE_SERVICE_KEY: str = (
     os.getenv("SUPABASE_SERVICE_KEY")
     or os.getenv("SUPABASE_KEY")

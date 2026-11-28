@@ -134,6 +134,11 @@ def run_self_test() -> int:
     )
     assert s.max_price_usd == 12000 and s.customs_filter == "cleared" and s.min_ai_score == 7.5
 
+    from config import normalize_supabase_url
+    assert normalize_supabase_url("https://abc.supabase.co/rest/v1/") == "https://abc.supabase.co"
+    assert normalize_supabase_url("https://abc.supabase.co/") == "https://abc.supabase.co"
+    assert normalize_supabase_url("abc.supabase.co/rest/v1/cars") == "https://abc.supabase.co"
+
     logger.info(
         "Self-test PASSED! 2021 1.8L Hybrid customs ≈ $%d | 2016 2.5L Hybrid customs ≈ $%d",
         est_young.total_usd,
