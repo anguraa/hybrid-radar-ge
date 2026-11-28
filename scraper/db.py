@@ -209,8 +209,7 @@ class SupabaseDB:
                 result.append(p)
             return result
         except Exception as exc:
-            # Table may not exist yet before saas_upgrade.sql is run
-            logger.debug("Multi-user profiles not available yet: %s", exc)
+            logger.warning("Could not load subscribed users from profiles: %s", exc)
             return []
 
     def link_telegram_by_user_id(self, user_id: str, chat_id: str) -> dict[str, Any] | None:

@@ -178,6 +178,9 @@ def run_pipeline(dry_run: bool = False) -> int:
     subscribed_users = db.get_subscribed_users() if not effective_dry_run else []
     if subscribed_users:
         logger.info("Found %d subscribed users with personal Telegram filters.", len(subscribed_users))
+        scrape_settings = _merge_scrape_settings(search_settings, subscribed_users)
+    else:
+        scrape_settings = search_settings
 
     new_saved = 0
     db_save_failures = 0
@@ -186,7 +189,7 @@ def run_pipeline(dry_run: bool = False) -> int:
     ai_calls = 0
 
     try:
-        candidates, total_scanned = client.scrape_all_targets(search_settings)
+        candidates, total_scanned = client.scrape_all_targets(scrape_settings)
     except Exception as exc:
         logger.exception("Fatal scrape error: %s", exc)
         if not effective_dry_run:
@@ -243,8 +246,8 @@ def run_pipeline(dry_run: bool = False) -> int:
         if not passes_final_budget_rule(
             car.total_landed_price_usd,
             ai_result.score,
-            max_budget_usd=search_settings.max_price_usd,
-            stretch_budget_usd=search_settings.stretch_budget_usd,
+            max_budget_usd=scrape_settings.max_price_usd,
+            stretch_budget_usd=scrape_settings.stretch_budget_usd,
         ):
             logger.info(
                 "Skipped #%d (%s): landed $%d requires score >= %.1f (got %.1f)",
@@ -351,6 +354,38 @@ def run_pipeline(dry_run: bool = False) -> int:
         logger.error("CRITICAL: All database writes failed (%d failures). Failing job.", db_save_failures)
         return 1
     return 0
+
+
+def _merge_scrape_settings(
+    base: SearchSettings,
+    users: list[dict[str, Any]],
+) -> SearchSettings:
+    """Compute the broadest union of settings across all subscribed users so nobody misses matching cars."""
+    all_settings = [base] + [u["settings"] for u in users if u.get("settings")]
+    merged_models: list[str] = []
+    seen_models: set[str] = set()
+    for s in all_settings:
+        for m in s.target_models:
+            if m not in seen_models:
+                seen_models.add(m)
+                merged_models.append(m)
+
+    customs_values = {s.customs_filter for s in all_settings}
+    loc_values = {s.location_filter for s in all_settings}
+
+    return SearchSettings(
+        min_price_usd=min(s.min_price_usd for s in all_settings),
+        max_price_usd=max(s.max_price_usd for s in all_settings),
+        stretch_budget_usd=max(s.stretch_budget_usd for s in all_settings),
+        min_year=min(s.min_year for s in all_settings),
+        max_year=max(s.max_year for s in all_settings),
+        max_mileage_km=max(s.max_mileage_km for s in all_settings),
+        customs_filter=next(iter(customs_values)) if len(customs_values) == 1 else "all",
+        location_filter=next(iter(loc_values)) if len(loc_values) == 1 else "all",
+        regions=["ყველა"],
+        target_models=merged_models or base.target_models,
+        min_ai_score=min(s.min_ai_score for s in all_settings),
+    )
 
 
 def _is_user_pro(profile: dict[str, Any]) -> bool:

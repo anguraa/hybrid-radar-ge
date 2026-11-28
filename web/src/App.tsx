@@ -109,6 +109,7 @@ export default function App() {
   const [showAuth, setShowAuth] = useState<boolean>(false);
   const [showPricing, setShowPricing] = useState<boolean>(false);
   const [showAdmin, setShowAdmin] = useState<boolean>(false);
+  const [applyMySettings, setApplyMySettings] = useState<boolean>(true);
 
   const [filters, setFilters] = useState<FilterState>({
     search: '',
@@ -383,6 +384,7 @@ export default function App() {
 
   const filteredCars = useMemo(() => {
     const q = filters.search.trim().toLowerCase();
+    const usePersonalSettings = applyMySettings && (Boolean(profile) || isDemoMode);
 
     return cars
       .filter((car) => {
@@ -392,6 +394,55 @@ export default function App() {
           if (car.is_ignored) return false;
           if (filters.tab === 'favorites' && !car.is_favorite) return false;
           if (filters.tab === 'price_drops' && !car.price_dropped) return false;
+        }
+
+        // Apply user's saved personal SearchSettings when "🎯 ჩემი ფილტრებით" is active
+        if (usePersonalSettings) {
+          const maxAllowed = Math.max(
+            searchSettings.max_price_usd,
+            searchSettings.stretch_budget_usd
+          );
+          if (car.total_landed_price_usd < searchSettings.min_price_usd) return false;
+          if (car.total_landed_price_usd > maxAllowed) return false;
+          if (
+            car.total_landed_price_usd > searchSettings.max_price_usd &&
+            car.ai_score < 8.5
+          ) {
+            return false;
+          }
+          if (car.year < searchSettings.min_year || car.year > searchSettings.max_year) {
+            return false;
+          }
+          if (car.mileage_km > searchSettings.max_mileage_km) return false;
+
+          if (searchSettings.customs_filter === 'cleared' && !car.customs_cleared) return false;
+          if (searchSettings.customs_filter === 'not_cleared' && car.customs_cleared) return false;
+
+          if (searchSettings.location_filter === 'georgia' && car.in_georgia === false) {
+            return false;
+          }
+          if (searchSettings.location_filter === 'abroad' && car.in_georgia !== false) {
+            return false;
+          }
+
+          if (
+            car.in_georgia !== false &&
+            searchSettings.regions.length > 0 &&
+            !searchSettings.regions.includes('ყველა')
+          ) {
+            const loc = (car.location_name || car.location || '').toLowerCase();
+            if (!searchSettings.regions.some((r) => loc.includes(r.toLowerCase()))) {
+              return false;
+            }
+          }
+
+          if (searchSettings.target_models.length > 0) {
+            const carFull = `${car.make} ${car.model}`.toLowerCase();
+            const matchesModel = searchSettings.target_models.some(
+              (m) => carFull.includes(m.toLowerCase()) || m.toLowerCase().includes(carFull)
+            );
+            if (!matchesModel) return false;
+          }
         }
 
         if (filters.model !== 'ALL' && car.model !== filters.model) return false;
@@ -432,7 +483,7 @@ export default function App() {
             return b.ai_score - a.ai_score || a.total_landed_price_usd - b.total_landed_price_usd;
         }
       });
-  }, [cars, filters]);
+  }, [cars, filters, applyMySettings, profile, isDemoMode, searchSettings]);
 
   const comparedCars = useMemo(
     () => cars.filter((c) => compareIds.includes(c.myauto_id)),
@@ -594,7 +645,7 @@ export default function App() {
         {/* Visible DB / Filter Status Indicator */}
         {!loading && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-400">
-            <div className="inline-flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Database className="h-3.5 w-3.5 text-cyan-400" />
               <span>
                 {isDemoMode ? 'დემო ბაზა:' : 'Supabase ბაზაშია:'}{' '}
@@ -604,12 +655,29 @@ export default function App() {
               <span>
                 ნაჩვენებია: <strong className="text-emerald-400">{filteredCars.length}</strong>
               </span>
+
+              {(profile || isDemoMode) && (
+                <button
+                  type="button"
+                  onClick={() => setApplyMySettings((v) => !v)}
+                  className={`ml-1 inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
+                    applyMySettings
+                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {applyMySettings ? '🎯 ჩემი პარამეტრებით' : '🌐 ყველა მანქანა'}
+                </button>
+              )}
             </div>
 
             {cars.length > 0 && filteredCars.length < tabCounts.all && (
               <button
                 type="button"
-                onClick={resetAllFilters}
+                onClick={() => {
+                  setApplyMySettings(false);
+                  resetAllFilters();
+                }}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-400 hover:text-cyan-300"
               >
                 <RotateCcw className="h-3 w-3" />
