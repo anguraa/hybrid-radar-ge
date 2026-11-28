@@ -66,6 +66,7 @@ CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS BOOLEAN
 LANGUAGE sql
 SECURITY DEFINER
+SET search_path = public
 STABLE
 AS $$
     SELECT EXISTS (
@@ -165,10 +166,17 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Users read own profile or admin reads all" ON public.profiles;
-CREATE POLICY "Users read own profile or admin reads all"
+DROP POLICY IF EXISTS "Users read own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Admin reads all profiles" ON public.profiles;
+CREATE POLICY "Users read own profile"
     ON public.profiles FOR SELECT
     TO authenticated
-    USING (auth.uid() = id OR public.is_admin());
+    USING (auth.uid() = id);
+
+CREATE POLICY "Admin reads all profiles"
+    ON public.profiles FOR SELECT
+    TO authenticated
+    USING (public.is_admin());
 
 DROP POLICY IF EXISTS "Users update own profile" ON public.profiles;
 CREATE POLICY "Users update own profile"
@@ -216,8 +224,12 @@ CREATE POLICY "Users read own notifications"
 -- Lock legacy global search_settings so anonymous visitors CANNOT overwrite admin defaults!
 DROP POLICY IF EXISTS "Public insert search settings" ON public.search_settings;
 DROP POLICY IF EXISTS "Public update search settings" ON public.search_settings;
+DROP POLICY IF EXISTS "Admin update global search settings" ON public.search_settings;
 CREATE POLICY "Admin update global search settings"
     ON public.search_settings FOR UPDATE
     TO authenticated
     USING (public.is_admin())
     WITH CHECK (public.is_admin());
+
+-- Verify created profiles (should show your email with role = 'admin', plan = 'pro')
+SELECT email, role, plan FROM public.profiles;
