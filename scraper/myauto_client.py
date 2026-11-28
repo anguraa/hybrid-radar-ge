@@ -240,7 +240,7 @@ class MyAutoClient:
 
         max_pics = min(pic_count, 5)
         return [
-            f"https://static.my.ge/myauto/photos/{photo}/large/{car_id}_{idx}.jpg?v={photo_ver}"
+            f"https://static.tnet.ge/myauto/photos/{photo}/large/{car_id}_{idx}.jpg?v={photo_ver}"
             for idx in range(1, max_pics + 1)
         ]
 

@@ -94,6 +94,7 @@ export function CarCard({
             src={car.image_url}
             alt={car.title}
             loading="lazy"
+            referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
             className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
           />

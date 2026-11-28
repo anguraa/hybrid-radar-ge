@@ -1,9 +1,9 @@
-name: HybridRadar GE — Automated 30-Min Hybrid Hunter
+name: HybridRadar GE — Automated 10-Min Hybrid Hunter
 
 on:
   schedule:
-    # Runs automatically every 30 minutes (100% free on public GitHub repos)
-    - cron: '*/30 * * * *'
+    # Runs automatically every 10 minutes (100% free on public GitHub repos)
+    - cron: '*/10 * * * *'
   workflow_dispatch:
     # Allows manual trigger anytime from GitHub Actions tab
 

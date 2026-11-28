@@ -21,6 +21,11 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;
 
+function fixMyAutoImageUrl(url: unknown): string | null {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  return url.trim().replace('https://static.my.ge/', 'https://static.tnet.ge/');
+}
+
 export async function fetchCarsFromSupabase(): Promise<CarListing[]> {
   if (!supabase) return [];
 
@@ -60,7 +65,12 @@ export async function fetchCarsFromSupabase(): Promise<CarListing[]> {
       is_ignored: Boolean(row.is_ignored),
       price_dropped: Boolean(row.price_dropped),
       customs_cleared: Boolean(row.customs_cleared),
-      images: Array.isArray(row.images) ? row.images : [],
+      image_url: fixMyAutoImageUrl(row.image_url),
+      images: Array.isArray(row.images)
+        ? row.images
+            .map((u: unknown) => fixMyAutoImageUrl(u))
+            .filter((u: string | null): u is string => Boolean(u))
+        : [],
       ai_pros_ka: Array.isArray(row.ai_pros_ka) ? row.ai_pros_ka : [],
       ai_cons_ka: Array.isArray(row.ai_cons_ka) ? row.ai_cons_ka : [],
       ai_red_flags_ka: Array.isArray(row.ai_red_flags_ka) ? row.ai_red_flags_ka : [],
