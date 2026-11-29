@@ -57,14 +57,58 @@ GEL_TO_USD_RATE: float = float(os.getenv("GEL_TO_USD_RATE", "2.72"))
 
 
 # =============================================================================
-# MYAUTO.GE FUEL TYPE IDs (Hybrid & Plug-in Hybrid ONLY)
+# MYAUTO.GE FUEL TYPE IDs (All Fuel Types Supported)
 # =============================================================================
 # MyAuto.ge API fuel_type_id mapping:
-#   2 = Petrol, 3 = Diesel, 6 = Hybrid, 7 = Electric, 10 = Plug-in Hybrid
-ALLOWED_FUEL_TYPE_IDS: set[int] = {6, 10}
+#   2 = Petrol, 3 = Diesel, 6 = Hybrid, 7 = Electric, 8/9 = CNG/LPG, 10 = Plug-in Hybrid
+ALLOWED_FUEL_TYPE_IDS: set[int] = {2, 3, 6, 7, 8, 9, 10}
 FUEL_TYPE_LABELS: dict[int, str] = {
+    2: "Petrol",
+    3: "Diesel",
     6: "Hybrid",
+    7: "Electric",
+    8: "CNG/LPG",
+    9: "CNG/LPG",
     10: "Plug-in Hybrid",
+}
+
+FUEL_LABEL_TO_IDS: dict[str, list[int]] = {
+    "petrol": [2],
+    "diesel": [3],
+    "hybrid": [6],
+    "electric": [7],
+    "cng/lpg": [8, 9],
+    "plug-in hybrid": [10],
+}
+
+# All 26 Top Georgian Market Manufacturers (MyAuto.ge man_id)
+ALL_MANUFACTURERS: dict[str, int] = {
+    "Toyota": 41,
+    "Honda": 16,
+    "Mercedes-Benz": 25,
+    "BMW": 3,
+    "Lexus": 23,
+    "Hyundai": 17,
+    "Kia": 21,
+    "Ford": 12,
+    "Volkswagen": 42,
+    "Audi": 2,
+    "Subaru": 39,
+    "Mazda": 24,
+    "Nissan": 29,
+    "Chevrolet": 5,
+    "Mitsubishi": 27,
+    "Porsche": 33,
+    "Jeep": 20,
+    "Volvo": 43,
+    "Land Rover": 22,
+    "Tesla": 109,
+    "BYD": 121,
+    "Opel": 30,
+    "Skoda": 37,
+    "Suzuki": 40,
+    "Mini": 26,
+    "Infiniti": 18,
 }
 
 
@@ -201,6 +245,9 @@ class SearchSettings:
     customs_filter: str = "all"       # 'all' | 'cleared' | 'not_cleared'
     location_filter: str = "all"      # 'all' | 'georgia' | 'abroad'
     regions: list[str] = field(default_factory=lambda: ["ყველა"])
+    makes: list[str] = field(default_factory=lambda: ["ყველა"])
+    fuel_types: list[str] = field(default_factory=lambda: ["Hybrid", "Plug-in Hybrid"])
+    transmission_filter: str = "all"
     target_models: list[str] = field(default_factory=lambda: list(DEFAULT_TARGET_MODEL_LABELS))
     min_ai_score: float = 7.0
 
@@ -208,13 +255,40 @@ class SearchSettings:
     def effective_max_budget_usd(self) -> int:
         return max(self.max_price_usd, self.stretch_budget_usd)
 
+    def get_myauto_fuel_ids(self) -> list[int]:
+        if not self.fuel_types or "ყველა" in self.fuel_types:
+            return [2, 3, 6, 7, 8, 9, 10]
+        ids: list[int] = []
+        for f in self.fuel_types:
+            ids.extend(FUEL_LABEL_TO_IDS.get(f.strip().lower(), []))
+        return sorted(set(ids)) or [6, 10]
+
+    def get_target_man_ids(self) -> dict[int, str]:
+        """Return {man_id: make_name} to scrape based on makes + target_models."""
+        result: dict[int, str] = {}
+        if self.makes and "ყველა" not in self.makes:
+            for make in self.makes:
+                for k, mid in ALL_MANUFACTURERS.items():
+                    if k.lower() == make.strip().lower():
+                        result[mid] = k
+        if self.target_models:
+            for model_label in self.target_models:
+                ml = model_label.strip().lower()
+                for k, mid in ALL_MANUFACTURERS.items():
+                    if ml.startswith(k.lower()):
+                        result[mid] = k
+        if not result:
+            # Default hybrid core makes
+            for rule in TARGET_MODELS:
+                result[rule.man_id] = rule.make
+        return result
+
     def is_rule_enabled(self, rule: TargetModelRule) -> bool:
         """Check whether a TargetModelRule is enabled in dynamic target_models."""
         if not self.target_models:
             return True
         enabled_lower = {m.strip().lower() for m in self.target_models}
         full_name = f"{rule.make} {rule.model_name}".lower()
-        # Handle 'Toyota Prius' matching 'Toyota Prius / Prius Prime'
         for label in enabled_lower:
             if label == full_name or label in full_name or full_name in label:
                 return True
@@ -228,10 +302,22 @@ class SearchSettings:
             if isinstance(raw_regions, list) and raw_regions
             else ["ყველა"]
         )
+        raw_makes = row.get("makes")
+        makes = (
+            [str(m).strip() for m in raw_makes if str(m).strip()]
+            if isinstance(raw_makes, list) and raw_makes
+            else ["ყველა"]
+        )
+        raw_fuels = row.get("fuel_types")
+        fuel_types = (
+            [str(f).strip() for f in raw_fuels if str(f).strip()]
+            if isinstance(raw_fuels, list) and raw_fuels
+            else ["ყველა"]
+        )
         raw_models = row.get("target_models")
         models = (
             [str(m).strip() for m in raw_models if str(m).strip()]
-            if isinstance(raw_models, list) and raw_models
+            if isinstance(raw_models, list)
             else list(DEFAULT_TARGET_MODEL_LABELS)
         )
         customs = str(row.get("customs_filter") or "all").strip().lower()
@@ -240,17 +326,21 @@ class SearchSettings:
         loc = str(row.get("location_filter") or "all").strip().lower()
         if loc not in ("all", "georgia", "abroad"):
             loc = "all"
+        trans = str(row.get("transmission_filter") or "all").strip()
 
         return cls(
             min_price_usd=max(0, int(row.get("min_price_usd") or 0)),
             max_price_usd=max(1000, int(row.get("max_price_usd") or MAX_BUDGET_USD)),
             stretch_budget_usd=max(1000, int(row.get("stretch_budget_usd") or STRETCH_BUDGET_USD)),
-            min_year=max(2000, int(row.get("min_year") or 2014)),
-            max_year=max(2000, int(row.get("max_year") or 2026)),
+            min_year=max(1995, int(row.get("min_year") or 2014)),
+            max_year=max(1995, int(row.get("max_year") or 2026)),
             max_mileage_km=max(10000, int(row.get("max_mileage_km") or MAX_MILEAGE_KM)),
             customs_filter=customs,
             location_filter=loc,
             regions=regions,
+            makes=makes,
+            fuel_types=fuel_types,
+            transmission_filter=trans,
             target_models=models,
             min_ai_score=max(1.0, min(10.0, float(row.get("min_ai_score") or 7.0))),
         )

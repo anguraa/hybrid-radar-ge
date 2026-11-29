@@ -1,6 +1,8 @@
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 import {
   ALL_TARGET_MODELS,
+  BillingPlanType,
+  BillingRequest,
   CarListing,
   DEFAULT_SEARCH_SETTINGS,
   ScrapeRunInfo,
@@ -50,6 +52,18 @@ function normalizeSettingsRow(data: Record<string, unknown> | null): SearchSetti
       Array.isArray(data.regions) && data.regions.length > 0
         ? (data.regions as string[])
         : ['ყველა'],
+    makes:
+      Array.isArray(data.makes) && data.makes.length > 0
+        ? (data.makes as string[])
+        : ['ყველა'],
+    fuel_types:
+      Array.isArray(data.fuel_types) && data.fuel_types.length > 0
+        ? (data.fuel_types as string[])
+        : ['ყველა'],
+    transmission_filter:
+      typeof data.transmission_filter === 'string' && data.transmission_filter
+        ? data.transmission_filter
+        : 'all',
     target_models:
       Array.isArray(data.target_models) && data.target_models.length > 0
         ? (data.target_models as string[])
@@ -175,20 +189,32 @@ export async function setUserPlanAdmin(
 export async function fetchCarsFromSupabase(userId?: string | null): Promise<CarListing[]> {
   if (!supabase) return [];
 
-  const { data, error } = await supabase
-    .from('cars')
-    .select('*')
-    .order('ai_score', { ascending: false })
-    .order('total_landed_price_usd', { ascending: true })
-    .limit(200);
+  // Prefer server-side PRO-gated RPC (`get_cars_secure`) so Free/Guest users
+  // never receive PRO AI analysis in raw network payloads.
+  const rpcResult = await supabase.rpc('get_cars_secure', { p_limit: 200 });
+  let rows: Record<string, unknown>[] = [];
+  let usedSecureRpc = false;
 
-  if (error) {
-    throw new Error(`Supabase fetch error: ${error.message}`);
+  if (!rpcResult.error && Array.isArray(rpcResult.data)) {
+    rows = rpcResult.data as Record<string, unknown>[];
+    usedSecureRpc = true;
+  } else {
+    const { data, error } = await supabase
+      .from('cars')
+      .select('*')
+      .order('ai_score', { ascending: false })
+      .order('total_landed_price_usd', { ascending: true })
+      .limit(200);
+
+    if (error) {
+      throw new Error(`Supabase fetch error: ${error.message}`);
+    }
+    rows = (data || []) as Record<string, unknown>[];
   }
 
-  // If logged in, overlay user's personal favorites/ignored from user_car_actions
+  // Only fetch user_car_actions separately if fallback query was used
   const actionMap = new Map<number, { is_favorite: boolean; is_ignored: boolean }>();
-  if (userId) {
+  if (userId && !usedSecureRpc) {
     const { data: actions } = await supabase
       .from('user_car_actions')
       .select('myauto_id, is_favorite, is_ignored')
@@ -203,7 +229,7 @@ export async function fetchCarsFromSupabase(userId?: string | null): Promise<Car
     }
   }
 
-  return (data || []).map((row) => {
+  return rows.map((row) => {
     const locationName =
       (typeof row.location_name === 'string' && row.location_name.trim()) ||
       (typeof row.location === 'string' && row.location.trim()) ||
@@ -228,8 +254,16 @@ export async function fetchCarsFromSupabase(userId?: string | null): Promise<Car
       ai_score: Number(row.ai_score ?? 0),
       ai_summary_ka: typeof row.ai_summary_ka === 'string' ? row.ai_summary_ka : '',
       description: typeof row.description === 'string' ? row.description : '',
-      is_favorite: userId ? Boolean(personal?.is_favorite) : Boolean(row.is_favorite),
-      is_ignored: userId ? Boolean(personal?.is_ignored) : Boolean(row.is_ignored),
+      is_favorite: usedSecureRpc
+        ? Boolean(row.is_favorite)
+        : userId
+          ? Boolean(personal?.is_favorite)
+          : Boolean(row.is_favorite),
+      is_ignored: usedSecureRpc
+        ? Boolean(row.is_ignored)
+        : userId
+          ? Boolean(personal?.is_ignored)
+          : Boolean(row.is_ignored),
       price_dropped: Boolean(row.price_dropped),
       customs_cleared: Boolean(row.customs_cleared),
       image_url: fixMyAutoImageUrl(row.image_url),
@@ -314,7 +348,7 @@ export async function savePersonalSearchSettings(
 ): Promise<SearchSettings> {
   if (!supabase) return settings;
 
-  const basePayload = {
+  const fullPayload = {
     min_price_usd: settings.min_price_usd,
     max_price_usd: settings.max_price_usd,
     stretch_budget_usd: settings.stretch_budget_usd,
@@ -324,25 +358,111 @@ export async function savePersonalSearchSettings(
     customs_filter: settings.customs_filter,
     location_filter: settings.location_filter,
     regions: settings.regions.length > 0 ? settings.regions : ['ყველა'],
+    makes: settings.makes.length > 0 ? settings.makes : ['ყველა'],
+    fuel_types: settings.fuel_types.length > 0 ? settings.fuel_types : ['ყველა'],
+    transmission_filter: settings.transmission_filter || 'all',
     target_models: settings.target_models,
     min_ai_score: settings.min_ai_score,
     updated_at: new Date().toISOString(),
   };
 
-  const { error } = await supabase
+  let { error } = await supabase
     .from('user_search_settings')
-    .upsert({ user_id: userId, ...basePayload }, { onConflict: 'user_id' });
+    .upsert({ user_id: userId, ...fullPayload }, { onConflict: 'user_id' });
+
+  // Graceful fallback if v2 columns aren't migrated yet
+  if (error && (error.message.includes('makes') || error.message.includes('fuel_types'))) {
+    const legacyPayload = {
+      min_price_usd: fullPayload.min_price_usd,
+      max_price_usd: fullPayload.max_price_usd,
+      stretch_budget_usd: fullPayload.stretch_budget_usd,
+      min_year: fullPayload.min_year,
+      max_year: fullPayload.max_year,
+      max_mileage_km: fullPayload.max_mileage_km,
+      customs_filter: fullPayload.customs_filter,
+      location_filter: fullPayload.location_filter,
+      regions: fullPayload.regions,
+      target_models: fullPayload.target_models,
+      min_ai_score: fullPayload.min_ai_score,
+      updated_at: fullPayload.updated_at,
+    };
+    const retry = await supabase
+      .from('user_search_settings')
+      .upsert({ user_id: userId, ...legacyPayload }, { onConflict: 'user_id' });
+    error = retry.error;
+  }
 
   if (error) {
     throw new Error(`პარამეტრების შენახვა ვერ მოხერხდა: ${error.message}`);
   }
 
   if (alsoUpdateGlobalAdmin) {
-    await supabase
-      .from('search_settings')
-      .update(basePayload)
-      .eq('id', 1);
+    await supabase.from('search_settings').update(fullPayload).eq('id', 1);
   }
 
-  return { id: 1, ...basePayload };
+  return { id: 1, ...fullPayload };
+}
+
+// =============================================================================
+// BILLING & SUBSCRIPTIONS
+// =============================================================================
+
+export async function fetchMyBillingRequests(userId: string): Promise<BillingRequest[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('billing_requests')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(20);
+  if (error || !data) return [];
+  return data as BillingRequest[];
+}
+
+export async function createBillingRequest(
+  userId: string,
+  userEmail: string,
+  planType: BillingPlanType,
+  paymentNote: string
+): Promise<void> {
+  if (!supabase) return;
+  const amountGel = planType === 'pro_yearly' ? 99.0 : 9.99;
+  const { error } = await supabase.from('billing_requests').insert({
+    user_id: userId,
+    user_email: userEmail,
+    plan_type: planType,
+    amount_gel: amountGel,
+    payment_note: paymentNote.trim() || null,
+    status: 'pending',
+  });
+  if (error) {
+    throw new Error(`მოთხოვნის გაგზავნა ვერ მოხერხდა: ${error.message}`);
+  }
+}
+
+export async function fetchAllBillingRequestsAdmin(): Promise<BillingRequest[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('billing_requests')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error || !data) return [];
+  return data as BillingRequest[];
+}
+
+export async function reviewBillingRequestAdmin(
+  requestId: number,
+  approve: boolean,
+  adminNote?: string
+): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.rpc('review_billing_request', {
+    p_request_id: requestId,
+    p_approve: approve,
+    p_admin_note: adminNote || null,
+  });
+  if (error) {
+    throw new Error(`მოთხოვნის დამუშავება ვერ მოხერხდა: ${error.message}`);
+  }
 }

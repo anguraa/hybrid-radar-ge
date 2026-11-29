@@ -63,9 +63,28 @@ export interface SearchSettings {
   customs_filter: SettingsCustomsFilter;
   location_filter: SettingsLocationFilter;
   regions: string[];
+  makes: string[];
+  fuel_types: string[];
+  transmission_filter: string;
   target_models: string[];
   min_ai_score: number;
   updated_at?: string;
+}
+
+export type BillingPlanType = 'pro_monthly' | 'pro_yearly';
+export type BillingRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface BillingRequest {
+  id: number;
+  user_id: string;
+  user_email: string;
+  plan_type: BillingPlanType;
+  amount_gel: number;
+  payment_note: string | null;
+  status: BillingRequestStatus;
+  admin_note: string | null;
+  created_at: string;
+  reviewed_at: string | null;
 }
 
 export const ALL_TARGET_MODELS: string[] = [
@@ -102,6 +121,9 @@ export const DEFAULT_SEARCH_SETTINGS: SearchSettings = {
   customs_filter: 'all',
   location_filter: 'all',
   regions: ['ყველა'],
+  makes: ['ყველა'],
+  fuel_types: ['ყველა'],
+  transmission_filter: 'all',
   target_models: [...ALL_TARGET_MODELS],
   min_ai_score: 7.0,
 };

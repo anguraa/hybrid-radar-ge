@@ -7,4 +7,18 @@ export default defineConfig({
     port: 5173,
     open: false,
   },
+  build: {
+    sourcemap: false,
+    minify: 'esbuild',
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          vendor: ['react', 'react-dom', '@supabase/supabase-js'],
+        },
+      },
+    },
+  },
+  esbuild: {
+    drop: ['debugger'],
+  },
 });

@@ -7,7 +7,6 @@ import {
   Info,
   AlertCircle,
   X,
-  Settings,
   CheckCircle2,
   Database,
   RotateCcw,
@@ -15,14 +14,18 @@ import {
   LogOut,
   Crown,
   ShieldCheck,
+  Send,
+  CreditCard,
+  User as UserIcon,
 } from 'lucide-react';
 import {
   CarListing,
   DEFAULT_SEARCH_SETTINGS,
-  FilterState,
   ScrapeRunInfo,
   SearchSettings,
+  SortOption,
   UserProfile,
+  ViewTab,
   isProActive,
 } from './types/car';
 import { MOCK_CARS } from './data/mockCars';
@@ -42,13 +45,13 @@ import { StatsBento } from './components/StatsBento';
 import { FilterBar } from './components/FilterBar';
 import { CarCard } from './components/CarCard';
 import { CompareModal } from './components/CompareModal';
-import { SearchSettingsModal } from './components/SearchSettingsModal';
 import { AuthModal } from './components/AuthModal';
-import { PricingModal } from './components/PricingModal';
+import { BillingModal } from './components/BillingModal';
 import { AdminPanelModal } from './components/AdminPanelModal';
+import { TelegramConnectModal } from './components/TelegramConnectModal';
 
 const DEMO_STORAGE_KEY = 'hybridradar_demo_flags_v1';
-const DEMO_SETTINGS_KEY = 'hybridradar_demo_settings_v1';
+const DEMO_SETTINGS_KEY = 'hybridradar_demo_settings_v2';
 
 interface StoredFlags {
   favorites: number[];
@@ -100,39 +103,31 @@ export default function App() {
 
   const [isDemoMode, setIsDemoMode] = useState<boolean>(!isSupabaseConfigured);
   const [loading, setLoading] = useState<boolean>(true);
+  const [savingSettings, setSavingSettings] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  // Quick view state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<SortOption>('ai_score_desc');
+  const [activeTab, setActiveTab] = useState<ViewTab>('all');
+  const [applyFilters, setApplyFilters] = useState<boolean>(true);
+
+  // Modals
   const [compareIds, setCompareIds] = useState<number[]>([]);
   const [showCompare, setShowCompare] = useState<boolean>(false);
-  const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showAuth, setShowAuth] = useState<boolean>(false);
-  const [showPricing, setShowPricing] = useState<boolean>(false);
+  const [showBilling, setShowBilling] = useState<boolean>(false);
   const [showAdmin, setShowAdmin] = useState<boolean>(false);
-  const [applyMySettings, setApplyMySettings] = useState<boolean>(true);
-
-  const [filters, setFilters] = useState<FilterState>({
-    search: '',
-    model: 'ALL',
-    customs: 'all',
-    maxLandedPrice: 11500,
-    minAiScore: 0,
-    sortBy: 'ai_score_desc',
-    tab: 'all',
-  });
+  const [showTelegram, setShowTelegram] = useState<boolean>(false);
 
   const userIsPro = isDemoMode || isProActive(profile);
   const userIsAdmin = Boolean(profile && profile.role === 'admin');
-
-  const maxPriceCap = useMemo(() => {
-    const highestCar = cars.reduce((m, c) => Math.max(m, c.total_landed_price_usd), 0);
-    const settingsCap = Math.max(
-      searchSettings.max_price_usd,
-      searchSettings.stretch_budget_usd
-    );
-    const raw = Math.max(11500, settingsCap, highestCar);
-    return Math.ceil(raw / 500) * 500;
-  }, [cars, searchSettings]);
+  const displayName =
+    profile?.full_name?.trim() ||
+    profile?.email?.split('@')[0] ||
+    authUserEmail?.split('@')[0] ||
+    '';
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -148,17 +143,8 @@ export default function App() {
             : car.is_favorite,
         is_ignored: saved.ignored.includes(car.myauto_id),
       }));
-      const demoSettings = loadDemoSettings();
       setCars(hydrated);
-      setSearchSettings(demoSettings);
-      setFilters((prev) => ({
-        ...prev,
-        maxLandedPrice: Math.max(
-          prev.maxLandedPrice,
-          demoSettings.stretch_budget_usd,
-          11500
-        ),
-      }));
+      setSearchSettings(loadDemoSettings());
       setIsDemoMode(true);
       setLoading(false);
       return;
@@ -178,33 +164,9 @@ export default function App() {
       ]);
 
       setProfile(liveProfile);
-      if (userId && !liveProfile) {
-        setErrorMsg(
-          'თქვენ შესული ხართ ანგარიშში, მაგრამ პროფილი ვერ მოიძებნა. გაუშვით saas_upgrade.sql Supabase SQL Editor-ში და განაახლეთ გვერდი.'
-        );
-      }
       setCars(liveCars);
       setLatestRun(runInfo);
       setSearchSettings(liveSettings);
-
-      const highestCar = liveCars.reduce(
-        (m, c) => Math.max(m, c.total_landed_price_usd),
-        0
-      );
-      const nextCap =
-        Math.ceil(
-          Math.max(
-            11500,
-            liveSettings.max_price_usd,
-            liveSettings.stretch_budget_usd,
-            highestCar
-          ) / 500
-        ) * 500;
-
-      setFilters((prev) => ({
-        ...prev,
-        maxLandedPrice: Math.max(prev.maxLandedPrice, nextCap),
-      }));
       setIsDemoMode(false);
     } catch (err) {
       const message =
@@ -233,53 +195,50 @@ export default function App() {
     }, 5000);
   };
 
-  const handleOpenSettings = () => {
+  const handleSaveFiltersForTelegram = async () => {
     if (!isDemoMode && !profile) {
       setShowAuth(true);
-      showToast('პერსონალური ფილტრებისა და Telegram-ის დასაყენებლად შედით ანგარიშში.');
+      showToast('ფილტრების შესანახად და Telegram-ზე მისაღებად გაიარეთ ავტორიზაცია.');
       return;
     }
-    setShowSettings(true);
+
+    setSavingSettings(true);
+    try {
+      if (isDemoMode) {
+        localStorage.setItem(DEMO_SETTINGS_KEY, JSON.stringify(searchSettings));
+      } else if (profile) {
+        const saved = await savePersonalSearchSettings(
+          profile.id,
+          searchSettings,
+          profile.role === 'admin'
+        );
+        setSearchSettings(saved);
+      }
+      setApplyFilters(true);
+      showToast(
+        'პარამეტრები შენახულია! საიტიც და Telegram ბოტიც ამ ფილტრებით იმუშავებს.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'შენახვა ვერ მოხერხდა');
+    } finally {
+      setSavingSettings(false);
+    }
   };
 
-  const handleSaveSettings = async (
-    nextSettings: SearchSettings,
-    telegramChatId: string,
-    telegramEnabled: boolean
-  ) => {
-    if (isDemoMode) {
-      localStorage.setItem(DEMO_SETTINGS_KEY, JSON.stringify(nextSettings));
-      setSearchSettings(nextSettings);
-    } else if (profile) {
-      const saved = await savePersonalSearchSettings(
-        profile.id,
-        nextSettings,
-        profile.role === 'admin'
-      );
-      await updateMyTelegram(profile.id, telegramChatId, telegramEnabled);
-      setSearchSettings(saved);
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              telegram_chat_id: telegramChatId || null,
-              telegram_enabled: telegramEnabled,
-            }
-          : prev
-      );
+  const handleOpenTelegram = () => {
+    if (!isDemoMode && !profile) {
+      setShowAuth(true);
+      showToast('Telegram ბოტის დასაკავშირებლად ჯერ შედით ანგარიშში.');
+      return;
     }
+    setShowTelegram(true);
+  };
 
-    const nextCap = Math.max(
-      11500,
-      nextSettings.max_price_usd,
-      nextSettings.stretch_budget_usd
-    );
-    setFilters((prev) => ({
-      ...prev,
-      maxLandedPrice: Math.max(prev.maxLandedPrice, nextCap),
-    }));
-
-    showToast('პარამეტრები შენახულია! შემდეგ შემოწმებაზე ბოტი ამ წესებით იმუშავებს.');
+  const handleToggleTelegramEnabled = async (enabled: boolean) => {
+    if (!profile) return;
+    await updateMyTelegram(profile.id, profile.telegram_chat_id || '', enabled);
+    setProfile((prev) => (prev ? { ...prev, telegram_enabled: enabled } : prev));
+    showToast(enabled ? 'Telegram შეტყობინებები ჩართულია.' : 'Telegram შეტყობინებები შეჩერებულია.');
   };
 
   const handleSignOut = async () => {
@@ -355,22 +314,22 @@ export default function App() {
     });
   };
 
-  const resetAllFilters = () => {
-    setFilters({
-      search: '',
-      model: 'ALL',
-      customs: 'all',
-      maxLandedPrice: maxPriceCap,
-      minAiScore: 0,
-      sortBy: 'ai_score_desc',
-      tab: 'all',
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSortBy('ai_score_desc');
+    setActiveTab('all');
+    setSearchSettings({
+      ...DEFAULT_SEARCH_SETTINGS,
+      max_price_usd: 50000,
+      stretch_budget_usd: 55000,
+      min_year: 2005,
+      max_mileage_km: 350000,
+      makes: ['ყველა'],
+      fuel_types: ['ყველა'],
+      target_models: [],
+      min_ai_score: 5.0,
     });
   };
-
-  const availableModels = useMemo(() => {
-    const set = new Set(cars.map((c) => c.model));
-    return Array.from(set).sort();
-  }, [cars]);
 
   const tabCounts = useMemo(() => {
     const active = cars.filter((c) => !c.is_ignored);
@@ -383,33 +342,26 @@ export default function App() {
   }, [cars]);
 
   const filteredCars = useMemo(() => {
-    const q = filters.search.trim().toLowerCase();
-    const usePersonalSettings = applyMySettings && (Boolean(profile) || isDemoMode);
+    const q = searchQuery.trim().toLowerCase();
 
     return cars
       .filter((car) => {
-        if (filters.tab === 'ignored') {
+        if (activeTab === 'ignored') {
           if (!car.is_ignored) return false;
         } else {
           if (car.is_ignored) return false;
-          if (filters.tab === 'favorites' && !car.is_favorite) return false;
-          if (filters.tab === 'price_drops' && !car.price_dropped) return false;
+          if (activeTab === 'favorites' && !car.is_favorite) return false;
+          if (activeTab === 'price_drops' && !car.price_dropped) return false;
         }
 
-        // Apply user's saved personal SearchSettings when "🎯 ჩემი ფილტრებით" is active
-        if (usePersonalSettings) {
+        if (applyFilters) {
           const maxAllowed = Math.max(
             searchSettings.max_price_usd,
             searchSettings.stretch_budget_usd
           );
           if (car.total_landed_price_usd < searchSettings.min_price_usd) return false;
           if (car.total_landed_price_usd > maxAllowed) return false;
-          if (
-            car.total_landed_price_usd > searchSettings.max_price_usd &&
-            car.ai_score < 8.5
-          ) {
-            return false;
-          }
+
           if (car.year < searchSettings.min_year || car.year > searchSettings.max_year) {
             return false;
           }
@@ -436,26 +388,60 @@ export default function App() {
             }
           }
 
+          // Make filter
+          if (
+            searchSettings.makes.length > 0 &&
+            !searchSettings.makes.includes('ყველა')
+          ) {
+            const carMake = car.make.toLowerCase();
+            if (!searchSettings.makes.some((m) => carMake.includes(m.toLowerCase()))) {
+              return false;
+            }
+          }
+
+          // Model filter
           if (searchSettings.target_models.length > 0) {
-            const carFull = `${car.make} ${car.model}`.toLowerCase();
+            const carFull = `${car.make} ${car.model} ${car.title}`.toLowerCase();
             const matchesModel = searchSettings.target_models.some(
-              (m) => carFull.includes(m.toLowerCase()) || m.toLowerCase().includes(carFull)
+              (m) => carFull.includes(m.toLowerCase()) || m.toLowerCase().includes(car.model.toLowerCase())
             );
             if (!matchesModel) return false;
           }
-        }
 
-        if (filters.model !== 'ALL' && car.model !== filters.model) return false;
-        if (filters.customs === 'cleared' && !car.customs_cleared) return false;
-        if (filters.customs === 'uncleared' && car.customs_cleared) return false;
-        if (car.total_landed_price_usd > filters.maxLandedPrice) return false;
-        if (car.ai_score < filters.minAiScore) return false;
+          // Fuel type filter
+          if (
+            searchSettings.fuel_types.length > 0 &&
+            !searchSettings.fuel_types.includes('ყველა')
+          ) {
+            const carFuel = (car.fuel_type || '').toLowerCase();
+            if (!searchSettings.fuel_types.some((f) => carFuel === f.toLowerCase())) {
+              return false;
+            }
+          }
+
+          // Transmission filter
+          if (
+            searchSettings.transmission_filter &&
+            searchSettings.transmission_filter !== 'all'
+          ) {
+            const carTrans = (car.transmission || '').toLowerCase();
+            if (!carTrans.includes(searchSettings.transmission_filter.toLowerCase())) {
+              return false;
+            }
+          }
+
+          // AI score filter (only when PRO can see AI score)
+          if (userIsPro && searchSettings.min_ai_score > 0 && car.ai_score > 0) {
+            if (car.ai_score < searchSettings.min_ai_score) return false;
+          }
+        }
 
         if (q) {
           const hay = [
             car.title,
             car.make,
             car.model,
+            car.fuel_type,
             car.location_name || car.location,
             car.vin || '',
             car.ai_summary_ka,
@@ -469,7 +455,7 @@ export default function App() {
         return true;
       })
       .sort((a, b) => {
-        switch (filters.sortBy) {
+        switch (sortBy) {
           case 'landed_price_asc':
             return a.total_landed_price_usd - b.total_landed_price_usd;
           case 'mileage_asc':
@@ -483,7 +469,7 @@ export default function App() {
             return b.ai_score - a.ai_score || a.total_landed_price_usd - b.total_landed_price_usd;
         }
       });
-  }, [cars, filters, applyMySettings, profile, isDemoMode, searchSettings]);
+  }, [cars, searchQuery, sortBy, activeTab, applyFilters, searchSettings, userIsPro]);
 
   const comparedCars = useMemo(
     () => cars.filter((c) => compareIds.includes(c.myauto_id)),
@@ -492,7 +478,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen pb-24">
-      {/* Subtle Demo Mode Banner */}
       {isDemoMode && (
         <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-center text-xs font-medium text-amber-200 backdrop-blur-md">
           <span className="inline-flex items-center gap-1.5">
@@ -507,8 +492,9 @@ export default function App() {
       )}
 
       {/* Top Navigation Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#070b14]/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#070b14]/90 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          {/* Brand */}
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-slate-950 shadow-glow">
               <Radar className="h-5 w-5" />
@@ -518,39 +504,55 @@ export default function App() {
                 <h1 className="text-lg font-extrabold tracking-tight text-white">
                   HybridRadar <span className="text-emerald-400">GE</span>
                 </h1>
-                {profile && (
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                      userIsPro
-                        ? 'border border-amber-400/40 bg-amber-500/20 text-amber-300'
-                        : 'border border-slate-700 bg-slate-800 text-slate-300'
-                    }`}
-                  >
-                    {userIsAdmin ? '🛡️ ADMIN • PRO' : userIsPro ? '👑 PRO' : '🆓 უფასო'}
-                  </span>
-                )}
+                <span className="hidden rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-300 sm:inline-flex">
+                  AI ავტო-რადარი
+                </span>
               </div>
-              <p className="text-xs text-slate-400">
-                MyAuto.ge • ბიუჯეტი ≤ ${searchSettings.max_price_usd.toLocaleString()} •{' '}
-                {searchSettings.min_year}–{searchSettings.max_year} წ.
+              <p className="text-[11px] text-slate-400">
+                MyAuto.ge სრული ძებნა • ექსპერტული AI შეფასება • Telegram ბოტი
               </p>
             </div>
           </div>
 
+          {/* Right Action Bar */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* PRO Pricing Button (shown if not PRO) */}
-            {!userIsPro && (
-              <button
-                type="button"
-                onClick={() => setShowPricing(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-extrabold text-amber-300 transition hover:bg-amber-500/25"
-              >
-                <Crown className="h-3.5 w-3.5" />
-                <span>PRO — 9.99 ₾</span>
-              </button>
-            )}
+            {/* Official Telegram Connect Button */}
+            <button
+              type="button"
+              onClick={handleOpenTelegram}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#229ED9]/50 bg-[#229ED9]/15 px-3 py-2 text-xs font-bold text-[#38BDF8] transition hover:bg-[#229ED9]/25"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>Telegram</span>
+              {profile?.telegram_chat_id && (
+                <span className="h-2 w-2 rounded-full bg-emerald-400" title="დაკავშირებულია" />
+              )}
+            </button>
 
-            {/* Admin-Only Panel Button (completely hidden for non-admins!) */}
+            {/* Billing & Subscription Button */}
+            <button
+              type="button"
+              onClick={() => setShowBilling(true)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
+                userIsPro
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'border-amber-400/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+              }`}
+            >
+              {userIsPro ? (
+                <>
+                  <CreditCard className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">გამოწერა</span>
+                </>
+              ) : (
+                <>
+                  <Crown className="h-3.5 w-3.5" />
+                  <span>PRO — 9.99 ₾</span>
+                </>
+              )}
+            </button>
+
+            {/* Admin-Only Panel */}
             {userIsAdmin && (
               <button
                 type="button"
@@ -562,33 +564,37 @@ export default function App() {
               </button>
             )}
 
-            {/* Personal Search Settings Button */}
-            <button
-              type="button"
-              onClick={handleOpenSettings}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              <span>⚙️ ძებნის პარამეტრები</span>
-            </button>
-
-            {/* Auth Button */}
+            {/* User Account Chip / Auth Button */}
             {!isDemoMode &&
               (profile || authUserEmail ? (
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  title={`გასვლა (${profile?.email || authUserEmail})`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:border-slate-700 hover:text-white"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">გასვლა</span>
-                </button>
+                <div className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/90 py-1 pl-2.5 pr-1">
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-300">
+                      <UserIcon className="h-3.5 w-3.5" />
+                    </div>
+                    <div className="leading-tight">
+                      <div className="max-w-[110px] truncate text-xs font-bold text-white">
+                        {displayName}
+                      </div>
+                      <div className="text-[9px] font-bold uppercase tracking-wide text-emerald-400">
+                        {userIsAdmin ? 'ADMIN • PRO' : userIsPro ? 'PRO წევრი' : 'უფასო'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    title="გასვლა"
+                    className="ml-1 rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
                   onClick={() => setShowAuth(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-emerald-400"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 transition hover:brightness-110"
                 >
                   <LogIn className="h-3.5 w-3.5" />
                   <span>შესვლა</span>
@@ -634,12 +640,28 @@ export default function App() {
 
         <StatsBento cars={cars} latestRun={latestRun} isDemoMode={isDemoMode} />
 
+        {/* MyAuto.ge-Style Unified Search & Filter Panel */}
         <FilterBar
-          filters={filters}
-          maxPriceCap={maxPriceCap}
-          onChange={setFilters}
-          availableModels={availableModels}
+          search={searchQuery}
+          sortBy={sortBy}
+          tab={activeTab}
+          settings={searchSettings}
+          saving={savingSettings}
+          isLoggedIn={Boolean(profile || isDemoMode)}
+          isPro={userIsPro}
           counts={tabCounts}
+          onSearchChange={setSearchQuery}
+          onSortChange={setSortBy}
+          onTabChange={setActiveTab}
+          onSettingsChange={(next) => {
+            setSearchSettings(next);
+            setApplyFilters(true);
+          }}
+          onSaveForTelegram={handleSaveFiltersForTelegram}
+          onReset={() => {
+            handleResetFilters();
+            setApplyFilters(false);
+          }}
         />
 
         {/* Visible DB / Filter Status Indicator */}
@@ -648,7 +670,7 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2">
               <Database className="h-3.5 w-3.5 text-cyan-400" />
               <span>
-                {isDemoMode ? 'დემო ბაზა:' : 'Supabase ბაზაშია:'}{' '}
+                {isDemoMode ? 'დემო ბაზა:' : 'ბაზაშია:'}{' '}
                 <strong className="text-slate-200">{cars.length}</strong> მანქანა
               </span>
               <span>•</span>
@@ -656,28 +678,23 @@ export default function App() {
                 ნაჩვენებია: <strong className="text-emerald-400">{filteredCars.length}</strong>
               </span>
 
-              {(profile || isDemoMode) && (
-                <button
-                  type="button"
-                  onClick={() => setApplyMySettings((v) => !v)}
-                  className={`ml-1 inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
-                    applyMySettings
-                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                      : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {applyMySettings ? '🎯 ჩემი პარამეტრებით' : '🌐 ყველა მანქანა'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setApplyFilters((v) => !v)}
+                className={`ml-1 inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
+                  applyFilters
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                    : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {applyFilters ? '🎯 ფილტრები აქტიურია' : '🌐 ყველა მანქანა'}
+              </button>
             </div>
 
             {cars.length > 0 && filteredCars.length < tabCounts.all && (
               <button
                 type="button"
-                onClick={() => {
-                  setApplyMySettings(false);
-                  resetAllFilters();
-                }}
+                onClick={() => setApplyFilters(false)}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-400 hover:text-cyan-300"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -701,10 +718,10 @@ export default function App() {
           <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-slate-800 bg-slate-900/40 px-6 py-16 text-center">
             <Database className="h-10 w-10 text-slate-600" />
             <h3 className="mt-3 text-base font-bold text-slate-200">
-              Supabase ბაზაში ჯერ მანქანები არ არის შენახული (0 ჩანაწერი)
+              ბაზაში ჯერ მანქანები არ არის შენახული (0 ჩანაწერი)
             </h3>
             <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-400">
-              გაუშვით GitHub Actions სკრაპერი — რამდენიმე წამში მანქანები გამოჩნდება.
+              სკრაპერი ავტომატურად განაახლებს მონაცემებს უახლოეს წუთებში.
             </p>
             <button
               type="button"
@@ -719,18 +736,19 @@ export default function App() {
           <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-slate-800 bg-slate-900/30 px-6 py-16 text-center">
             <Sparkles className="h-10 w-10 text-slate-600" />
             <h3 className="mt-3 text-base font-bold text-slate-200">
-              ბაზაში არის {cars.length} მანქანა, მაგრამ მიმდინარე ფილტრებმა ყველა დამალა
+              ბაზაში არის {cars.length} მანქანა, მაგრამ არჩეული ფილტრებით ვერ მოიძებნა
             </h3>
             <p className="mt-1 max-w-md text-xs text-slate-400">
-              სცადეთ მაქსიმალური ფასის გაზრდა, სხვა მოდელის არჩევა ან ფილტრების გასუფთავება.
+              შეინახეთ ეს ფილტრი Telegram-ისთვის და როგორც კი ასეთი მანქანა დაიდება MyAuto.ge-ზე,
+              ბოტი მაშინვე მოგწერთ — ან ნახეთ ყველა არსებული მანქანა.
             </p>
             <button
               type="button"
-              onClick={resetAllFilters}
+              onClick={() => setApplyFilters(false)}
               className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-300"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              ფილტრების გასუფთავება
+              ყველა მანქანის ჩვენება ({tabCounts.all})
             </button>
           </div>
         ) : (
@@ -741,7 +759,7 @@ export default function App() {
                 car={car}
                 isCompared={compareIds.includes(car.myauto_id)}
                 canViewAi={userIsPro}
-                onOpenPricing={() => setShowPricing(true)}
+                onOpenPricing={() => setShowBilling(true)}
                 onToggleFavorite={handleToggleFavorite}
                 onToggleIgnore={handleToggleIgnore}
                 onToggleCompare={handleToggleCompare}
@@ -791,23 +809,6 @@ export default function App() {
         />
       )}
 
-      {showSettings && (
-        <SearchSettingsModal
-          userId={profile?.id || null}
-          initialSettings={searchSettings}
-          initialTelegramChatId={profile?.telegram_chat_id || ''}
-          initialTelegramEnabled={profile?.telegram_enabled ?? true}
-          isPro={userIsPro}
-          isDemoMode={isDemoMode}
-          onClose={() => setShowSettings(false)}
-          onOpenPricing={() => {
-            setShowSettings(false);
-            setShowPricing(true);
-          }}
-          onSave={handleSaveSettings}
-        />
-      )}
-
       {showAuth && (
         <AuthModal
           onClose={() => setShowAuth(false)}
@@ -818,14 +819,26 @@ export default function App() {
         />
       )}
 
-      {showPricing && (
-        <PricingModal
+      {showBilling && (
+        <BillingModal
           profile={profile}
-          onClose={() => setShowPricing(false)}
+          onClose={() => setShowBilling(false)}
           onOpenAuth={() => {
-            setShowPricing(false);
+            setShowBilling(false);
             setShowAuth(true);
           }}
+        />
+      )}
+
+      {showTelegram && profile && (
+        <TelegramConnectModal
+          profile={profile}
+          onClose={() => setShowTelegram(false)}
+          onOpenBilling={() => {
+            setShowTelegram(false);
+            setShowBilling(true);
+          }}
+          onToggleEnabled={handleToggleTelegramEnabled}
         />
       )}
 

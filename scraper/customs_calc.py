@@ -58,26 +58,31 @@ def estimate_customs(
     right_wheel: bool = False,
     current_year: int | None = None,
     gel_to_usd: float = GEL_TO_USD_RATE,
+    is_electric: bool = False,
 ) -> CustomsEstimate:
     """
-    Estimate Georgian customs clearance (განბაჟება) for a passenger car.
-
-    Args:
-        year: Vehicle manufacture year (e.g. 2019).
-        engine_volume_cc: Engine displacement in cubic centimeters (e.g. 1800, 2000, 2500).
-        is_hybrid: True for Hybrid / Plug-in Hybrid (gets 60% excise discount if age <= 6).
-        right_wheel: True for right-hand drive (3x excise multiplier in Georgia).
-        current_year: Reference year for age calculation (defaults to current UTC year).
-        gel_to_usd: GEL per 1 USD exchange rate.
-
-    Returns:
-        CustomsEstimate with GEL breakdown and rounded USD total.
+    Estimate Georgian customs clearance (განბაჟება) for any passenger car
+    (Hybrid, Plug-in Hybrid, Petrol, Diesel, Electric, CNG/LPG).
     """
     ref_year = current_year or datetime.now(timezone.utc).year
     age = max(0, ref_year - int(year))
+    rate = gel_to_usd if gel_to_usd > 0 else 2.72
 
-    # Clamp engine volume to reasonable hybrid range if missing/bad data
-    cc = max(1000, min(int(engine_volume_cc or 1800), 4000))
+    # 100% Electric vehicles in Georgia are exempt from excise & import tax
+    if is_electric:
+        total_usd = int(round(FIXED_FEES_GEL / rate))
+        return CustomsEstimate(
+            car_age=age,
+            excise_gel=0.0,
+            import_tax_gel=0.0,
+            fixed_fees_gel=FIXED_FEES_GEL,
+            total_gel=FIXED_FEES_GEL,
+            total_usd=total_usd,
+            hybrid_discount_applied=False,
+        )
+
+    # Clamp engine volume to reasonable range if missing/bad data
+    cc = max(1000, min(int(engine_volume_cc or 1800), 6500))
 
     base_rate = EXCISE_GEL_PER_CC_BY_AGE.get(age, EXCISE_GEL_PER_CC_15_PLUS)
     excise_gel = cc * base_rate
@@ -96,7 +101,6 @@ def estimate_customs(
     import_tax_gel = (0.05 * cc) + (0.05 * cc * 0.05 * age)
 
     total_gel = excise_gel + import_tax_gel + FIXED_FEES_GEL
-    rate = gel_to_usd if gel_to_usd > 0 else 2.72
     total_usd = int(round(total_gel / rate))
 
     return CustomsEstimate(
@@ -117,6 +121,7 @@ def calculate_landed_price(
     engine_volume_cc: int,
     is_hybrid: bool = True,
     right_wheel: bool = False,
+    is_electric: bool = False,
 ) -> tuple[int, int]:
     """
     Compute (estimated_customs_usd, total_landed_price_usd).
@@ -131,5 +136,6 @@ def calculate_landed_price(
         engine_volume_cc=engine_volume_cc,
         is_hybrid=is_hybrid,
         right_wheel=right_wheel,
+        is_electric=is_electric,
     )
     return est.total_usd, int(listed_price_usd) + est.total_usd

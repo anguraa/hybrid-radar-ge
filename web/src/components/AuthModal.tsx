@@ -1,5 +1,16 @@
 import { useState } from 'react';
-import { X, Mail, Lock, User, Loader2, AlertCircle, CheckCircle2, Shield } from 'lucide-react';
+import {
+  X,
+  Mail,
+  Lock,
+  User,
+  Loader2,
+  AlertCircle,
+  CheckCircle2,
+  ShieldCheck,
+  Eye,
+  EyeOff,
+} from 'lucide-react';
 import { signInWithEmail, signUpWithEmail } from '../lib/supabase';
 
 interface AuthModalProps {
@@ -11,6 +22,7 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
   const [fullName, setFullName] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -20,6 +32,11 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
     e.preventDefault();
     setError(null);
     setInfo(null);
+
+    if (mode === 'register' && fullName.trim().length < 2) {
+      setError('გთხოვთ შეიყვანოთ თქვენი სახელი (მინიმუმ 2 სიმბოლო).');
+      return;
+    }
 
     if (password.length < 6) {
       setError('პაროლი უნდა შეიცავდეს მინიმუმ 6 სიმბოლოს.');
@@ -33,7 +50,7 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
         onSuccess();
         onClose();
       } else {
-        const { needsEmailConfirm } = await signUpWithEmail(email.trim(), password, fullName);
+        const { needsEmailConfirm } = await signUpWithEmail(email.trim(), password, fullName.trim());
         if (needsEmailConfirm) {
           setInfo(
             'რეგისტრაცია წარმატებულია! შეამოწმეთ თქვენი ელფოსტა (Spam ფოლდერიც) და დააჭირეთ დადასტურების ბმულს.'
@@ -48,7 +65,9 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
       if (msg.toLowerCase().includes('invalid login')) {
         setError('ელფოსტა ან პაროლი არასწორია.');
       } else if (msg.toLowerCase().includes('already registered')) {
-        setError('ეს ელფოსტა უკვე რეგისტრირებულია. სცადეთ შესვლა.');
+        setError('ეს ელფოსტა უკვე რეგისტრირებულია. გადადით „შესვლა“ ჩანართზე.');
+      } else if (msg.toLowerCase().includes('email not confirmed')) {
+        setError('გთხოვთ ჯერ დაადასტუროთ ელფოსტა წერილში მოსული ბმულით.');
       } else {
         setError(msg);
       }
@@ -59,24 +78,24 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
         className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-800 bg-[#0b1220] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
-              <Shield className="h-4 w-4" />
+        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400/20 to-cyan-500/20 text-emerald-400 ring-1 ring-emerald-500/30">
+              <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
               <h2 className="text-base font-extrabold text-white">
-                {mode === 'login' ? 'შესვლა ანგარიშში' : 'უფასო რეგისტრაცია'}
+                {mode === 'login' ? 'ავტორიზაცია' : 'შექმენი უფასო ანგარიში'}
               </h2>
               <p className="text-[11px] text-slate-400">
-                შეინახეთ საკუთარი ფილტრები და მიიღეთ Telegram ალერტები
+                პერსონალური ფილტრები, AI ანალიზი და Telegram ბოტი
               </p>
             </div>
           </div>
@@ -89,9 +108,8 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
-          {/* Mode Switcher */}
-          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-950 p-1">
+        <form onSubmit={handleSubmit} className="space-y-4 p-6">
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-950 p-1">
             <button
               type="button"
               onClick={() => {
@@ -99,9 +117,9 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
                 setError(null);
                 setInfo(null);
               }}
-              className={`rounded-lg py-2 text-xs font-bold transition ${
+              className={`rounded-xl py-2 text-xs font-bold transition ${
                 mode === 'login'
-                  ? 'bg-emerald-500 text-slate-950'
+                  ? 'bg-emerald-500 text-slate-950 shadow-sm'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -114,9 +132,9 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
                 setError(null);
                 setInfo(null);
               }}
-              className={`rounded-lg py-2 text-xs font-bold transition ${
+              className={`rounded-xl py-2 text-xs font-bold transition ${
                 mode === 'register'
-                  ? 'bg-emerald-500 text-slate-950'
+                  ? 'bg-emerald-500 text-slate-950 shadow-sm'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -139,60 +157,74 @@ export function AuthModal({ onClose, onSuccess }: AuthModalProps) {
           )}
 
           {mode === 'register' && (
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-300">სახელი</span>
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-slate-300">სახელი და გვარი *</span>
               <div className="relative">
-                <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
                 <input
                   type="text"
+                  required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="მაგ: გიორგი"
-                  className="w-full rounded-xl border border-slate-800 bg-slate-950 py-2.5 pl-9 pr-3 text-sm text-white placeholder-slate-500 outline-none focus:border-emerald-500"
+                  placeholder="მაგ: გიორგი ბერიძე"
+                  className="w-full rounded-xl border border-slate-800 bg-slate-950 py-2.5 pl-10 pr-3 text-sm text-white placeholder-slate-500 outline-none transition focus:border-emerald-500"
                 />
               </div>
             </label>
           )}
 
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-slate-300">ელფოსტა</span>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-slate-300">ელფოსტა *</span>
             <div className="relative">
-              <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
               <input
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@gmail.com"
-                className="w-full rounded-xl border border-slate-800 bg-slate-950 py-2.5 pl-9 pr-3 text-sm text-white placeholder-slate-500 outline-none focus:border-emerald-500"
+                className="w-full rounded-xl border border-slate-800 bg-slate-950 py-2.5 pl-10 pr-3 text-sm text-white placeholder-slate-500 outline-none transition focus:border-emerald-500"
               />
             </div>
           </label>
 
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-slate-300">პაროლი</span>
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-slate-300">პაროლი *</span>
             <div className="relative">
-              <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
               <input
-                type="password"
+                type={showPass ? 'text' : 'password'}
                 required
                 minLength={6}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="მინიმუმ 6 სიმბოლო"
-                className="w-full rounded-xl border border-slate-800 bg-slate-950 py-2.5 pl-9 pr-3 text-sm text-white placeholder-slate-500 outline-none focus:border-emerald-500"
+                className="w-full rounded-xl border border-slate-800 bg-slate-950 py-2.5 pl-10 pr-10 text-sm text-white placeholder-slate-500 outline-none transition focus:border-emerald-500"
               />
+              <button
+                type="button"
+                onClick={() => setShowPass((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+              >
+                {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
             </div>
           </label>
 
           <button
             type="submit"
             disabled={loading}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-sm font-extrabold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 py-3 text-sm font-extrabold text-slate-950 shadow-glow transition hover:brightness-110 disabled:opacity-60"
           >
             {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-            <span>{mode === 'login' ? 'შესვლა' : 'ანგარიშის შექმნა'}</span>
+            <span>{mode === 'login' ? 'შესვლა ანგარიშში' : 'რეგისტრაციის დასრულება'}</span>
           </button>
+
+          <p className="text-center text-[11px] text-slate-500">
+            🔒 დაცულია Supabase Auth და Row Level Security-ით
+          </p>
         </form>
       </div>
     </div>

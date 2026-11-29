@@ -364,14 +364,26 @@ def _merge_scrape_settings(
     all_settings = [base] + [u["settings"] for u in users if u.get("settings")]
     merged_models: list[str] = []
     seen_models: set[str] = set()
+    merged_makes: list[str] = []
+    merged_fuels: list[str] = []
+
     for s in all_settings:
         for m in s.target_models:
             if m not in seen_models:
                 seen_models.add(m)
                 merged_models.append(m)
+        for mk in s.makes:
+            if mk not in merged_makes:
+                merged_makes.append(mk)
+        for fl in s.fuel_types:
+            if fl not in merged_fuels:
+                merged_fuels.append(fl)
 
     customs_values = {s.customs_filter for s in all_settings}
     loc_values = {s.location_filter for s in all_settings}
+
+    # If any user wants all models for a make, leave target_models open during scrape
+    any_open_models = any(len(s.target_models) == 0 for s in all_settings)
 
     return SearchSettings(
         min_price_usd=min(s.min_price_usd for s in all_settings),
@@ -383,7 +395,10 @@ def _merge_scrape_settings(
         customs_filter=next(iter(customs_values)) if len(customs_values) == 1 else "all",
         location_filter=next(iter(loc_values)) if len(loc_values) == 1 else "all",
         regions=["ყველა"],
-        target_models=merged_models or base.target_models,
+        makes=["ყველა"] if "ყველა" in merged_makes else (merged_makes or ["ყველა"]),
+        fuel_types=["ყველა"] if "ყველა" in merged_fuels else (merged_fuels or ["ყველა"]),
+        transmission_filter="all",
+        target_models=[] if any_open_models else (merged_models or base.target_models),
         min_ai_score=min(s.min_ai_score for s in all_settings),
     )
 
@@ -435,10 +450,28 @@ def _car_matches_user_settings(car: dict[str, Any], s: SearchSettings, is_pro: b
         if not any(r in loc_name for r in s.regions):
             return False
 
+    # Make filter
+    if s.makes and "ყველა" not in s.makes:
+        car_make = str(car.get("make") or "").lower()
+        if not any(mk.lower() in car_make for mk in s.makes):
+            return False
+
+    # Fuel type filter
+    if s.fuel_types and "ყველა" not in s.fuel_types:
+        car_fuel = str(car.get("fuel_type") or "").lower()
+        if not any(fl.lower() == car_fuel for fl in s.fuel_types):
+            return False
+
+    # Transmission filter
+    if s.transmission_filter and s.transmission_filter != "all":
+        car_trans = str(car.get("transmission") or "").lower()
+        if s.transmission_filter.lower() not in car_trans:
+            return False
+
     # Model match (Free users capped to their first 2 models)
     allowed_models = s.target_models if is_pro else s.target_models[:2]
     if allowed_models:
-        car_full = f"{car.get('make', '')} {car.get('model', '')}".lower()
+        car_full = f"{car.get('make', '')} {car.get('model', '')} {car.get('title', '')}".lower()
         if not any(
             m.lower() in car_full or car_full in m.lower()
             for m in allowed_models
